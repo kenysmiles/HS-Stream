@@ -6,6 +6,18 @@
         android:title="@string/pref_category_accounts">
 
         <Preference
+            android:icon="@drawable/ic_outline_account_circle_24"
+            android:key="@string/hs_firebase_account_key"
+            android:title="@string/hs_firebase_account_title"
+            android:summary="@string/hs_firebase_account_summary" />
+
+        <Preference
+            android:icon="@drawable/ic_baseline_speed_24"
+            android:key="hs_q10_diagnostics"
+            android:title="@string/hs_q10_diagnostics"
+            android:summary="@string/hs_q10_diagnostics_summary" />
+
+        <Preference
             android:icon="@drawable/mal_logo"
             android:key="@string/mal_key" />
 

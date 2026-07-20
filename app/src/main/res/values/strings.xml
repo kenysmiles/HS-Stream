@@ -27,8 +27,25 @@
     <string name="new_update_format" formatted="true">New update found!\n%1$s -&gt; %2$s</string>
     <string name="filler" formatted="true">Filler</string>
     <string name="duration_format" formatted="true">%d min</string>
-    <string name="app_name">CloudStream</string>
-    <string name="play_with_app_name">Play with CloudStream</string>
+    <string name="app_name">HS Stream</string>
+    <string name="hs_firebase_account_key">hs_firebase_account</string>
+    <string name="hs_firebase_account_title">Tài khoản HS Stream</string>
+    <string name="hs_firebase_account_summary">Google, email và ghép tài khoản cho máy chiếu</string>
+    <string name="hs_q10_diagnostics">Chẩn đoán Q10</string>
+    <string name="hs_q10_diagnostics_summary">RAM, codec, buffering và dropped frames</string>
+    <string name="hs_refresh_report">Làm mới</string>
+    <string name="hs_share_report">Xuất báo cáo</string>
+    <string name="hs_skip_ad">Bỏ qua quảng cáo</string>
+    <string name="hs_skip_settings_title">Cài đặt bỏ qua</string>
+    <string name="hs_skip_intro_start">Bắt đầu giới thiệu (giây)</string>
+    <string name="hs_skip_intro_end">Kết thúc giới thiệu (giây)</string>
+    <string name="hs_skip_ad_duration">Thời lượng quảng cáo (giây)</string>
+    <string name="hs_auto_skip_intro">Tự động bỏ qua giới thiệu</string>
+    <string name="hs_source_code">Mã nguồn HS Stream</string>
+    <string name="hs_upstream_source">Mã nguồn CloudStream gốc</string>
+    <string name="hs_extension_warning_title">Cảnh báo extension .cs3</string>
+    <string name="hs_extension_warning_message">Extension .cs3 là mã bên thứ ba chạy với toàn bộ quyền của HS Stream. Chỉ cài từ nguồn anh tin cậy.</string>
+    <string name="play_with_app_name">Play with HS Stream</string>
     <string name="title_home">Home</string>
     <string name="title_search">Search</string>
     <string name="title_downloads">Downloads</string>

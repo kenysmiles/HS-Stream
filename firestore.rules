@@ -1,0 +1,78 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(ownerUid) {
+      return signedIn() && request.auth.uid == ownerUid;
+    }
+
+    function isAuthorizedDevice(ownerUid) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(ownerUid)/devices/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(ownerUid)/devices/$(request.auth.uid)).data.authorized == true;
+    }
+
+    // Update metadata must be readable before login so a fresh installation can
+    // discover a required release. Only Firebase Console/admin SDK may modify it.
+    match /app_config/{documentId} {
+      allow read: if documentId == 'android_release';
+      allow write: if false;
+    }
+
+    match /pairing_codes/{code} {
+      // A TV may only create a pending code for its own anonymous UID.
+      allow create: if signedIn()
+        && request.resource.data.deviceUid == request.auth.uid
+        && request.resource.data.status == 'pending'
+        && !('ownerUid' in request.resource.data);
+
+      // The TV watches its own code; an authenticated phone may fetch an exact code.
+      allow get: if signedIn()
+        && (resource.data.deviceUid == request.auth.uid
+          || request.auth.token.firebase.sign_in_provider != 'anonymous');
+      allow list: if false;
+
+      // Approval is atomic with creation of the owner's authorized-device record.
+      allow update: if signedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'approved'
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.deviceUid == resource.data.deviceUid
+        && request.resource.data.expiresAt == resource.data.expiresAt
+        && request.time < resource.data.expiresAt
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)/devices/$(resource.data.deviceUid));
+
+      allow delete: if signedIn()
+        && (resource.data.deviceUid == request.auth.uid
+          || resource.data.ownerUid == request.auth.uid);
+    }
+
+    match /users/{ownerUid} {
+      allow read, create, update, delete: if isOwner(ownerUid);
+
+      match /devices/{deviceUid} {
+        allow read: if isOwner(ownerUid) || (signedIn() && request.auth.uid == deviceUid);
+        allow create, update: if isOwner(ownerUid)
+          && request.resource.data.deviceUid == deviceUid;
+        allow delete: if isOwner(ownerUid);
+      }
+
+      match /watch_history/{historyId} {
+        allow read, create, update, delete: if isOwner(ownerUid) || isAuthorizedDevice(ownerUid);
+      }
+
+      match /skip_settings/{mediaId} {
+        allow read, create, update, delete: if isOwner(ownerUid) || isAuthorizedDevice(ownerUid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CommonActivity
 import com.lagradost.cloudstream3.CommonActivity.activity
 import com.lagradost.cloudstream3.FocusDirection
@@ -23,6 +24,12 @@ fun RecyclerView?.setLinearListLayout(
 ) {
     if (this == null) return
     val ctx = this.context ?: return
+    if (BuildConfig.Q10_LITE) {
+        // Change animations briefly detach focused cards and are a common source of
+        // lost D-pad targets on Android TV devices with slow layout passes.
+        itemAnimator = null
+        setItemViewCacheSize(8)
+    }
     this.layoutManager = (this.layoutManager as? LinearListLayout ?: LinearListLayout(ctx)).apply {
         if (isHorizontal) setHorizontal() else setVertical()
         nextFocusLeft =
@@ -189,8 +196,15 @@ open class LinearListLayout(context: Context?) :
                 )
             } else {
                 getViewFromPos(lookFor) ?: run {
+                    val item = getCorrectParent(focused)
+                    val recyclerView = item?.parent as? RecyclerView
                     scrollToPosition(lookFor)
-                    null
+                    // Keep the current target for this frame and transfer focus after
+                    // RecyclerView has laid out the requested card.
+                    recyclerView?.post {
+                        findViewByPosition(lookFor)?.requestFocus()
+                    }
+                    focused
                 }
             }
         } catch (e: Exception) {

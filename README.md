@@ -1,111 +1,35 @@
-# CloudStream
+# HS Stream
 
-**⚠️ Warning: By default, this app doesn't provide any video sources; you have to install extensions to add functionality to the app.**
+HS Stream là ứng dụng Android TV/mobile dựa trên CloudStream, giữ hai nguồn tích hợp YANHH3D và KKPHIM, đồng thời hỗ trợ cài extension `.cs3` theo lựa chọn của người dùng.
 
-[![Discord](https://invidget.switchblade.xyz/5Hus6fM)](https://discord.gg/5Hus6fM)
+## Phiên bản
 
+- HS Stream `2.0.0` (`versionCode 7`).
+- Nền CloudStream `v4.8.0`, commit `3796406e636356f556c16e04e1da4e37d6a19038`.
+- Package Android: `com.hsplayer.app`.
 
-## Table of Contents: 
-+ [About Us:](#about_us)
-+ [Installation Steps:](#install_rules)
-+ [Contributing:](#contributing)
-+ [Issues:](#issues)
-  + [Bugs Reports:](#bug_report)
-  + [Enhancement:](#enhancment)
-+ [Extension Development:](#extensions)
-+ [Language Support:](#languages)
-+ [Further Sources](#contact_and_sources)
+## APK phát hành
 
+- `app-arm64-v8a-release.apk`: Standard đầy đủ cho ARM64.
+- `app-armeabi-v7a-release.apk`: Q10 Lite cho Movie Legend Q10.
+- `app-x86_64-release.apk`: Standard đầy đủ cho x86_64.
+- `app-release.apk`: Universal Standard.
 
-<a id="about_us"></a>
+Q10 Lite dùng giải mã phần cứng, mặc định 720p, cache video 64 MB và không khởi tạo Cast, Torrent hay dịch vụ tải offline. Máy chiếu Q10 phải cài bản `armeabi-v7a`.
 
-## About us: 
+## Nguồn và extension
 
-**CloudStream is a media center that prioritizes and emphasizes complete freedom and flexibility for users and developers.** 
+- YANHH3D chỉ lấy 15 phim mới ở trang chủ; tìm kiếm và “xem tất cả” dùng phân trang; tập chỉ tải khi mở chi tiết.
+- KKPHIM giữ tìm kiếm, phân trang và các server Vietsub/Lồng tiếng/Thuyết minh.
+- Repository “Vietnamese Movie” được thêm sẵn từ `repo.json`, nhưng không plugin nào được tự động cài hay nạp lúc khởi động.
+- `.cs3` là mã bên thứ ba chạy với quyền của ứng dụng. Chỉ cài extension từ nguồn tin cậy.
 
-CloudStream is an extension-based multimedia player with tracking support. There are extensions to view videos from: 
+## Firebase
 
-+ [Librevox (audio-books)](https://librivox.org/) 
-+ [Youtube](https://www.youtube.com/)
-+ [Twitch](https://www.twitch.tv/)
-+ [iptv-org (A collection of publicly available IPTV (Internet Protocol television) channels from all over the world.)](https://github.com/iptv-org/iptv) 
-+ [nginx](https://nginx.org/)
-+ And more... 
+Ứng dụng dùng Firebase Auth/Firestore của dự án HS Stream cho đăng nhập, ghép thiết bị TV, lịch sử, cài đặt bỏ qua và metadata cập nhật. Quy tắc mẫu nằm tại `firestore.rules`; hãy kiểm tra kỹ trước khi triển khai.
 
+YANHH3D dùng Supabase REST với anon/publishable key qua `HS_SUPABASE_URL` và `HS_SUPABASE_ANON_KEY`. Không đưa service-role key vào APK.
 
-**Please don't create illegal extensions or use any that host any copyrighted media.** For more details about our stance on the DMCA and EUCD, you can read about it on our organization: [reCloudStream](https://github.com/recloudstream)
+## Bản quyền
 
-#### Important Copyright Note: 
-
-Our documentation is unmaintained and open to contributions; therefore, apps and sources, extensions in recommended sources, and recommended apps are not officially moderated or endorsed by CloudStream; if you or another copyright owner identify an extension that breaches your copyright, please let us know. 
-
-
-#### Features:
-+ **AdFree**, No ads whatsoever
-+ No tracking/analytics
-+ Bookmarks
-+ Phone and TV support
-+ Chromecast
-+ Extension system for personal customization
-
-
-<a id="install_rules"></a>
-
-## Installation: 
-
-Our documentation provides the steps to install and configure CloudStream for your streaming needs.
-
-[Getting Started With CloudStream:](https://recloudstream.github.io/csdocs/)
-
-<a id="contributing"></a>
-
-## Contributing:
-We **happily** accept any contributions to our project. To find out where you can start contributing towards the project, please look [at our issues tab](/cloudstream/issues)
-
-
-
-<a id="issues"></a> 
- 
-### Issues: 
-While we **actively** accept issues and pull requests, we do require you fill out an [template](https://github.com/recloudstream/cloudstream/issues/new/choose) for issues. These include the following:
-
-<a id="bug_report"></a>
-
-- [Bug Report Template: ](https://github.com/recloudstream/cloudstream/issues/new?assignees=&labels=bug&projects=&template=application-bug.yml)
-  - For bug reports, we want as much info as possible, including your downloaded version of CloudeStream, device and updated version (if possible, current API),
-    expected behavior of the program, and the actual behavior that the program did, most importantly we require clear, reproducible steps of the bug. If your bug can't be       reproduced, it is unlikely we'll work on your issue.
-    
-<a id="enhancment"></a>
-  
-- [Feature Request Template: ](https://github.com/recloudstream/cloudstream/issues/new?assignees=&labels=enhancement&projects=&template=feature-request.yml)
-  - Before adding a feature request, please check to see if a feature request already has been requested.  
-
-
-### Extensions:
- 
-**Further details on creating extensions for CloudStream are found in our documentation.**
-
-[Guide: For Extension Developers](https://recloudstream.github.io/csdocs/devs/gettingstarted/) 
-
-<a id="contact_and_sources"></a>
-
-## Further Sources: 
-
-As well as providing clear install steps, our [website](https://dweb.link/ipns/cloudstream.on.fleek.co/) includes a wide variety of other tools, such as: 
-- [Troubleshooting](https://recloudstream.github.io/csdocs/troubleshooting/)
-- [Further CloudStream Repositories](https://recloudstream.github.io/csdocs/repositories/) 
-- Set-Up for other devices, such as:
-  - [Android TV](https://recloudstream.github.io/csdocs/other-devices/tv/)
-  - [Windows](https://recloudstream.github.io/csdocs/other-devices/windows/)
-  - [Linux](https://recloudstream.github.io/csdocs/other-devices/linux/)
-- And more...
-
-<a id="languages"> </a>  
-
-### Supported languages:
-
-Even if you can't contribute to the code or documentation, we always look for those who can contribute to translation and language support. Your contribution is exceptionally appreciated; you can check our translation from the figure below. 
-
-<a href="https://hosted.weblate.org/engage/cloudstream/">
-  <img src="https://hosted.weblate.org/widgets/cloudstream/-/app/multi-auto.svg" alt="Translation status" />
-</a>
+Đây là bản sửa đổi của [CloudStream](https://github.com/recloudstream/cloudstream), phát hành theo GNU GPL-3.0. Xem [LICENSE](LICENSE) và [MODIFICATIONS.md](MODIFICATIONS.md). HS Stream không sở hữu, lưu trữ hay tự động cài nội dung từ extension bên thứ ba.

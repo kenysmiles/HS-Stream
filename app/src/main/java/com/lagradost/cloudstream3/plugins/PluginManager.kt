@@ -116,6 +116,19 @@ object PluginManager {
     val lock = Mutex()
 
     const val TAG = "PluginManager"
+    private const val QUARANTINED_PLUGINS_KEY = "HS_QUARANTINED_PLUGINS"
+
+    private var quarantinedPluginPaths: Set<String>
+        get() = getKey(QUARANTINED_PLUGINS_KEY) ?: emptySet()
+        set(value) = setKey(QUARANTINED_PLUGINS_KEY, value)
+
+    private fun quarantinePlugin(filePath: String) {
+        quarantinedPluginPaths = quarantinedPluginPaths + filePath
+    }
+
+    private fun clearPluginQuarantine(filePath: String) {
+        quarantinedPluginPaths = quarantinedPluginPaths - filePath
+    }
 
     private var hasCreatedNotChanel = false
 
@@ -244,10 +257,12 @@ object PluginManager {
     suspend fun loadSinglePlugin(context: Context, apiName: String): Boolean {
         return (getPluginsOnline().firstOrNull {
             // Most of the time the provider ends with Provider which isn't part of the api name
-            it.internalName.replace("provider", "", ignoreCase = true) == apiName
+            it.filePath !in quarantinedPluginPaths &&
+                it.internalName.replace("provider", "", ignoreCase = true) == apiName
         }
             ?: getPluginsLocal().firstOrNull {
-                it.internalName.replace("provider", "", ignoreCase = true) == apiName
+                it.filePath !in quarantinedPluginPaths &&
+                    it.internalName.replace("provider", "", ignoreCase = true) == apiName
             })?.let { savedData ->
             // OnlinePluginData(savedData, onlineData)
             loadPlugin(
@@ -313,7 +328,8 @@ object PluginManager {
                     pluginData.onlineData.plugin.fileHash,
                     pluginData.savedData.internalName,
                     File(pluginData.savedData.filePath),
-                    true
+                    true,
+                    expectedFileSize = pluginData.onlineData.plugin.fileSize
                 ).let { success ->
                     if (success)
                         updatedPlugins.add(pluginData.onlineData.plugin.name)
@@ -425,7 +441,8 @@ object PluginManager {
                 pluginData.onlineData.plugin.fileHash,
                 pluginData.savedData.internalName,
                 pluginData.onlineData.repositoryData.url,
-                !pluginData.isDisabled
+                !pluginData.isDisabled,
+                expectedFileSize = pluginData.onlineData.plugin.fileSize
             ).let { success ->
                 if (success)
                     newDownloadPlugins.add(pluginData.onlineData.plugin.name)
@@ -672,6 +689,7 @@ object PluginManager {
                 pluginInstance.load()
             }
             Log.i(TAG, "Loaded plugin ${data.internalName} successfully")
+            clearPluginQuarantine(filePath)
             currentlyLoading = null
             true
         } catch (e: Throwable) {
@@ -681,6 +699,10 @@ object PluginManager {
                 context.getString(R.string.plugin_load_fail).format(fileName),
                 Toast.LENGTH_LONG
             )
+            // A plugin can fail after it has inserted APIs/classloaders. Remove all
+            // partial state and prevent another automatic load on the next startup.
+            runCatching { unloadPlugin(filePath) }
+            quarantinePlugin(filePath)
             currentlyLoading = null
             false
         }
@@ -760,10 +782,11 @@ object PluginManager {
         pluginHash: String?,
         internalName: String,
         repositoryUrl: String,
-        loadPlugin: Boolean
+        loadPlugin: Boolean,
+        expectedFileSize: Long? = null,
     ): Boolean {
         val file = getPluginPath(activity, internalName, repositoryUrl)
-        return downloadPlugin(activity, pluginUrl, pluginHash, internalName, file, loadPlugin)
+        return downloadPlugin(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize)
     }
 
     suspend fun downloadPlugin(
@@ -773,11 +796,18 @@ object PluginManager {
         internalName: String,
         file: File,
         loadPlugin: Boolean,
+        expectedFileSize: Long? = null,
     ): Boolean {
         try {
             Log.d(TAG, "Downloading plugin: $pluginUrl to ${file.absolutePath}")
             // The plugin file needs to be salted with the repository url hash as to allow multiple repositories with the same internal plugin names
-            val newFile = downloadPluginToFile(activity, pluginUrl, file, pluginHash) ?: return false
+            val newFile = downloadPluginToFile(
+                activity,
+                pluginUrl,
+                file,
+                pluginHash,
+                expectedFileSize
+            ) ?: return false
 
             val data = PluginData(
                 internalName,
@@ -868,7 +898,8 @@ object PluginManager {
                         pluginData.onlineData.plugin.fileHash,
                         pluginData.savedData.internalName,
                         existingFile,
-                        true
+                        true,
+                        expectedFileSize = pluginData.onlineData.plugin.fileSize
                     )
                 ) {
                     updatedPlugins.add(pluginData.onlineData.plugin.name)

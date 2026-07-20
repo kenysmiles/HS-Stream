@@ -4,14 +4,37 @@ import org.jetbrains.dokka.gradle.engine.parameters.VisibilityModifier
 import org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.dokka)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.google.services)
+    alias(libs.plugins.ksp)
 }
 
 val javaTarget = JvmTarget.fromTarget(libs.versions.jvmTarget.get())
+val q10BuildRequested = gradle.startParameter.taskNames.any {
+    it.contains("Q10Lite", ignoreCase = true)
+}
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use(::load)
+    }
+}
+
+// NewPipe currently requests protobuf 4.x, while Firestore's Android protolite
+// artifact intentionally supplies descriptor/well-known classes for protobuf 3.x.
+// Keeping the Android-lite 3.x line prevents duplicate classes in release builds.
+configurations.configureEach {
+    resolutionStrategy.force("com.google.protobuf:protobuf-javalite:3.25.5")
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
 
 abstract class GenerateGitHashTask : DefaultTask() {
 
@@ -83,6 +106,14 @@ android {
     }
 
     signingConfigs {
+        if (keystorePropertiesFile.exists()) {
+            create("hsRelease") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
         // We just use SIGNING_KEY_ALIAS here since it won't change
         // so won't kill the configuration cache.
         if (System.getenv("SIGNING_KEY_ALIAS") != null) {
@@ -101,7 +132,7 @@ android {
     compileSdk = libs.versions.compileSdk.get().toInt()
 
     defaultConfig {
-        applicationId = "com.lagradost.cloudstream3"
+        applicationId = "com.hsplayer.app"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
         versionCode = libs.versions.versionCode.get().toInt()
@@ -137,14 +168,33 @@ android {
             "ANILIST_KEY",
             "\"" + (System.getenv("ANILIST_KEY") ?: localProperties["anilist.key"]) + "\""
         )
+        buildConfigField("boolean", "Q10_LITE", "false")
+        buildConfigField(
+            "String",
+            "VIETNAMESE_REPOSITORY_URL",
+            "\"https://gitlab.com/tearrs/movie/-/raw/main/repo.json\""
+        )
+        buildConfigField(
+            "String",
+            "SUPABASE_URL",
+            "\"" + (System.getenv("HS_SUPABASE_URL") ?: localProperties["supabase.url"] ?: "") + "\""
+        )
+        buildConfigField(
+            "String",
+            "SUPABASE_ANON_KEY",
+            "\"" + (System.getenv("HS_SUPABASE_ANON_KEY") ?: localProperties["supabase.anonKey"] ?: "") + "\""
+        )
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
             isDebuggable = false
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (signingConfigs.names.contains("hsRelease")) {
+                signingConfig = signingConfigs.getByName("hsRelease")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -160,7 +210,7 @@ android {
         }
     }
 
-    flavorDimensions.add("state")
+    flavorDimensions += listOf("state", "device")
     productFlavors {
         create("stable") {
             dimension = "state"
@@ -175,6 +225,26 @@ android {
             }
             versionNameSuffix = "-PRE"
             versionCode = (System.currentTimeMillis() / 60000).toInt()
+        }
+        create("standard") {
+            dimension = "device"
+            buildConfigField("boolean", "Q10_LITE", "false")
+        }
+        create("q10Lite") {
+            dimension = "device"
+            buildConfigField("boolean", "Q10_LITE", "true")
+            ndk {
+                abiFilters += "armeabi-v7a"
+            }
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a", "x86_64")
+            isUniversalApk = true
         }
     }
 
@@ -206,6 +276,18 @@ android {
             // Enables legacy JNI packaging to reduce APK size (similar to builds before minSdk 23).
             // Note: This may increase app startup time slightly.
             useLegacyPackaging = true
+            if (q10BuildRequested) {
+                excludes += setOf(
+                    "**/libavcodec.so",
+                    "**/libavformat.so",
+                    "**/libavutil.so",
+                    "**/libswresample.so",
+                    "**/libswscale.so",
+                    "**/libmedia3ext.so",
+                    "**/libmediainfo.so",
+                    "**/libgojni.so"
+                )
+            }
         }
     }
 
@@ -234,6 +316,15 @@ dependencies {
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.kotlinx.serialization.json) // JSON Parser
 
+    // HS Stream account/history. The BoM keeps Firebase modules compatible.
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
+    implementation(libs.play.services.auth)
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
+    ksp(libs.room.compiler)
+
     // Design & UI
     implementation(libs.preference.ktx)
     implementation(libs.material)
@@ -243,11 +334,25 @@ dependencies {
     implementation(libs.bundles.coil)
 
     // Media 3 (ExoPlayer)
-    implementation(libs.bundles.media3)
+    implementation(libs.media3.common)
+    implementation(libs.media3.container)
+    implementation(libs.media3.datasource.cronet)
+    implementation(libs.media3.datasource.okhttp)
+    implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.dash)
+    implementation(libs.media3.exoplayer.hls)
+    implementation(libs.media3.session)
+    implementation(libs.media3.ui)
+    // Cast UI types remain compile-compatible with CloudStream/.cs3. Q10 removes
+    // its manifest entry and never initializes Cast, allowing R8 to trim it.
+    implementation(libs.media3.cast)
     implementation(libs.video)
 
     // FFmpeg Decoding
-    implementation(libs.bundles.nextlib)
+    compileOnly(libs.nextlib.media3ext)
+    compileOnly(libs.nextlib.mediainfo)
+    "standardImplementation"(libs.nextlib.media3ext)
+    "standardImplementation"(libs.nextlib.mediainfo)
 
     // Anime-db for filler
     implementation(libs.anime.db)
@@ -280,7 +385,8 @@ dependencies {
     implementation("me.xdrop:fuzzywuzzy:1.4.0")
 
     // Torrent Support
-    implementation(libs.torrentserver)
+    compileOnly(libs.torrentserver)
+    "standardImplementation"(libs.torrentserver)
 
     // Downloading & Networking
     implementation(libs.work.runtime.ktx)

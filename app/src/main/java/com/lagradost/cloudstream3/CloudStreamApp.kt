@@ -14,6 +14,9 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.BuildConfig
+import com.lagradost.cloudstream3.hs.auth.HsAuthManager
+import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.safeAsync
 import com.lagradost.cloudstream3.plugins.PluginManager
@@ -84,6 +87,9 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
         }
 
         AppDebug.isDebug = BuildConfig.DEBUG
+        HsAuthManager.init(this)
+        HsHistoryRepository.init(this)
+        HsSkipSettingsRepository.init(this)
     }
 
     override fun attachBaseContext(base: Context?) {

@@ -1,0 +1,16 @@
+# Thông báo sửa đổi
+
+HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
+
+Các sửa đổi chính:
+
+- đổi package phát hành thành `com.hsplayer.app`, phiên bản `2.0.0` (`7`);
+- tích hợp YANHH3D/Supabase và KKPHIM dưới dạng `MainAPI`;
+- thêm repository Vietnamese Movie và xác minh kích thước/SHA-256 của `.cs3`;
+- chỉ nạp extension theo nhu cầu, giữ Safe Mode khi extension lỗi;
+- thêm Firebase Auth, ghép TV, Room/Firestore watch history và cài đặt bỏ qua theo phim;
+- thay updater CloudStream bằng metadata Firestore và xác minh SHA-256 APK;
+- thêm biến thể ARMv7 Q10 Lite cùng tối ưu Media3, bộ nhớ và D-pad;
+- thêm màn chẩn đoán Q10.
+
+Không có sự chứng thực chính thức từ dự án CloudStream hoặc các tác giả upstream.

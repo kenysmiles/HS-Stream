@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.ui.settings
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.CountDownTimer
@@ -15,6 +16,7 @@ import androidx.core.view.isGone
 import androidx.core.view.isVisible
 import androidx.fragment.app.FragmentActivity
 import androidx.preference.PreferenceManager
+import androidx.preference.Preference
 import androidx.preference.SwitchPreference
 import androidx.recyclerview.widget.RecyclerView
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.openBrowser
@@ -26,6 +28,8 @@ import com.lagradost.cloudstream3.databinding.AccountManagmentBinding
 import com.lagradost.cloudstream3.databinding.AccountSwitchBinding
 import com.lagradost.cloudstream3.databinding.AddAccountInputBinding
 import com.lagradost.cloudstream3.databinding.DeviceAuthBinding
+import com.lagradost.cloudstream3.hs.auth.HsAccountActivity
+import com.lagradost.cloudstream3.hs.diagnostics.HsDiagnosticsActivity
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.aniListApi
 import com.lagradost.cloudstream3.syncproviders.AccountManager.Companion.animeSkipApi
@@ -445,6 +449,15 @@ class SettingsAccount : BasePreferenceFragmentCompat(), BiometricCallback {
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         hideKeyboard()
         setPreferencesFromResource(R.xml.settings_account, rootKey)
+
+        getPref(R.string.hs_firebase_account_key)?.setOnPreferenceClickListener {
+            startActivity(Intent(requireContext(), HsAccountActivity::class.java))
+            true
+        }
+        findPreference<Preference>("hs_q10_diagnostics")?.setOnPreferenceClickListener {
+            startActivity(Intent(requireContext(), HsDiagnosticsActivity::class.java))
+            true
+        }
 
         //Hides the security  category on TV as it's only Biometric for now
         getPref(R.string.pref_category_security_key)?.hideOn(TV or EMULATOR)

@@ -130,7 +130,8 @@ class PluginsViewModel : ViewModel() {
                         metadata.fileHash,
                         metadata.internalName,
                         repo.url,
-                        metadata.status != PROVIDER_STATUS_DOWN
+                        metadata.status != PROVIDER_STATUS_DOWN,
+                        expectedFileSize = metadata.fileSize
                     )
                 }.main { list ->
                     if (list.any { it }) {
@@ -182,7 +183,8 @@ class PluginsViewModel : ViewModel() {
                 metadata.fileHash,
                 metadata.internalName,
                 repositoryData.url,
-                isEnabled
+                isEnabled,
+                expectedFileSize = metadata.fileSize
             ) to message
         }
 
@@ -209,9 +211,12 @@ class PluginsViewModel : ViewModel() {
             getPlugins(repositoryUrl)
         }
 
+        val builtInDuplicates = setOf("YanHH3DProvider", "KKPhimProvider")
         val list = plugins.filter {
-            // Show all non-nsfw plugins or all if nsfw is enabled
-            it.plugin.tvTypes?.contains(TvType.NSFW.name) != true || isAdult
+            // The two providers are built in. Their .cs3 files can still be imported
+            // manually, but are not suggested twice in the bundled repository.
+            it.plugin.internalName !in builtInDuplicates &&
+                (it.plugin.tvTypes?.contains(TvType.NSFW.name) != true || isAdult)
         }.map { plugin ->
             PluginViewData(plugin, isDownloaded(context, plugin.plugin.internalName, plugin.repositoryData.url))
         }

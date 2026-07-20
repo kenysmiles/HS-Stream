@@ -17,6 +17,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -24,6 +26,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.MainThread
 import androidx.annotation.OptIn
+import androidx.appcompat.app.AlertDialog
 import androidx.core.animation.addListener
 import androidx.core.app.NotificationCompat
 import androidx.core.app.PendingIntentCompat
@@ -46,6 +49,7 @@ import androidx.preference.PreferenceManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
+import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.CommonActivity.showToast
@@ -66,6 +70,9 @@ import com.lagradost.cloudstream3.isAnimeOp
 import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.cloudstream3.isLiveStream
 import com.lagradost.cloudstream3.isMovieType
+import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettings
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.observe
@@ -178,6 +185,13 @@ class GeneratorPlayer : FullScreenPlayer() {
     private var currentSelectedLink: Pair<ExtractorLink?, ExtractorUri?>? = null
     private var currentSelectedSubtitles: SubtitleData? = null
     private val currentMeta: Any? get() = viewModel.state.generatorState?.meta
+    private var hsSkipSettings: HsSkipSettings? = null
+    private var hsSkipMediaId: String? = null
+    private var hsSkipLoadRequested = false
+    private var hsAutoSkippedEpisodeKey: String? = null
+    private var hsHistoryResumeRequestedKey: String? = null
+    private var hsHistoryResumeResolvedKey: String? = null
+    private var hsPendingPlaybackPosition: Long? = null
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 
     private var isPlayerActive: AtomicBoolean = AtomicBoolean(false)
@@ -517,6 +531,14 @@ class GeneratorPlayer : FullScreenPlayer() {
         setTitle()
         if (!sameEpisode)
             hasRequestedStamps = false
+        if (!sameEpisode) {
+            hsSkipSettings = null
+            hsSkipMediaId = null
+            hsSkipLoadRequested = false
+            hsAutoSkippedEpisodeKey = null
+            hsHistoryResumeRequestedKey = null
+            hsHistoryResumeResolvedKey = null
+        }
 
         loadExtractorJob(link.first)
         // load player
@@ -529,7 +551,8 @@ class GeneratorPlayer : FullScreenPlayer() {
                 url,
                 uri,
                 startPosition = if (sameEpisode) null else {
-                    if (isNextEpisode) 0L else getPos()
+                    hsPendingPlaybackPosition.also { hsPendingPlaybackPosition = null }
+                        ?: if (isNextEpisode) 0L else getPos()
                 },
                 subtitles,
                 (if (sameEpisode) currentSelectedSubtitles else null) ?: getAutoSelectSubtitle(
@@ -1628,7 +1651,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun nextEpisode() {
         if (viewModel.hasNextEpisode() == true) {
             isNextEpisode = true
-            releasePlayer()
+            hsPendingPlaybackPosition = null
+            prepareForEpisodeChange()
             viewModel.loadLinksNext()
         }
     }
@@ -1636,7 +1660,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun prevEpisode() {
         if (viewModel.hasPrevEpisode() == true) {
             isNextEpisode = true
-            releasePlayer()
+            hsPendingPlaybackPosition = null
+            prepareForEpisodeChange()
             viewModel.loadLinksPrev()
         }
     }
@@ -1670,6 +1695,78 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     var maxEpisodeSet: Int? = null
     var hasRequestedStamps: Boolean = false
+
+    override fun skipOp() {
+        val settings = hsSkipSettings
+        val positionSeconds = (player.getPosition() ?: 0L) / 1000L
+        when {
+            settings?.hasIntro == true &&
+                positionSeconds >= settings.skipIntroStartSeconds &&
+                positionSeconds < settings.skipIntroDurationSeconds -> {
+                player.seekTo(settings.skipIntroDurationSeconds * 1000L)
+            }
+
+            settings?.hasAdSkip == true -> {
+                player.seekTime(settings.skipAdDurationSeconds * 1000L)
+            }
+
+            else -> super.skipOp()
+        }
+    }
+
+    override fun showCustomSkipSettings(): Boolean {
+        val ctx = context ?: return false
+        val meta = currentMeta as? ResultEpisode ?: return false
+        val mediaId = HsSkipSettingsRepository.mediaId(meta)
+        val current = hsSkipSettings ?: HsSkipSettings(
+            movieId = mediaId,
+            movieName = meta.headerName.ifBlank { meta.name.orEmpty() },
+        )
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        fun numberField(hintRes: Int, value: Int) = EditText(ctx).apply {
+            hint = getString(hintRes)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setText(value.toString())
+            isFocusable = true
+        }
+        val introStart = numberField(R.string.hs_skip_intro_start, current.skipIntroStartSeconds)
+        val introEnd = numberField(R.string.hs_skip_intro_end, current.skipIntroDurationSeconds)
+        val adDuration = numberField(R.string.hs_skip_ad_duration, current.skipAdDurationSeconds)
+        val autoSkip = CheckBox(ctx).apply {
+            text = getString(R.string.hs_auto_skip_intro)
+            isChecked = current.autoSkipIntroEnabled
+            isFocusable = true
+        }
+        val content = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), 0)
+            addView(introStart)
+            addView(introEnd)
+            addView(adDuration)
+            addView(autoSkip)
+        }
+        AlertDialog.Builder(ctx)
+            .setTitle(R.string.hs_skip_settings_title)
+            .setView(content)
+            .setNegativeButton(R.string.cancel, null)
+            .setPositiveButton(R.string.ok) { _, _ ->
+                val saved = HsSkipSettings(
+                    movieId = mediaId,
+                    movieName = current.movieName,
+                    skipIntroStartSeconds = introStart.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                    skipIntroDurationSeconds = introEnd.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                    skipAdDurationSeconds = adDuration.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                    autoSkipIntroEnabled = autoSkip.isChecked,
+                )
+                hsSkipSettings = saved
+                hsAutoSkippedEpisodeKey = null
+                HsSkipSettingsRepository.save(saved)
+            }
+            .show()
+        return true
+    }
+
     override fun playerPositionChanged(position: Long, duration: Long) {
         // Don't save livestream data
         if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) return
@@ -1678,6 +1775,51 @@ class GeneratorPlayer : FullScreenPlayer() {
         if ((currentMeta as? ResultEpisode)?.tvType == TvType.NSFW) return
 
         if (duration <= 0L) return // idk how you achieved this, but div by zero crash
+        val hsMeta = currentMeta as? ResultEpisode
+        if (hsMeta != null) {
+            val historyKey = HsHistoryRepository.identityKey(hsMeta)
+            if (hsHistoryResumeRequestedKey != historyKey) {
+                hsHistoryResumeRequestedKey = historyKey
+                HsHistoryRepository.resolveResume(hsMeta, duration) { resumePosition ->
+                    runOnMainThread {
+                        if (hsHistoryResumeRequestedKey != historyKey) return@runOnMainThread
+                        hsHistoryResumeResolvedKey = historyKey
+                        val livePosition = player.getPosition() ?: 0L
+                        if (resumePosition != null && livePosition <= 5_000L) {
+                            player.seekTo(resumePosition)
+                        }
+                    }
+                }
+            }
+            val mediaId = HsSkipSettingsRepository.mediaId(hsMeta)
+            if (hsSkipMediaId != mediaId) {
+                hsSkipMediaId = mediaId
+                hsSkipSettings = null
+                hsSkipLoadRequested = false
+                hsAutoSkippedEpisodeKey = null
+            }
+            if (!hsSkipLoadRequested) {
+                hsSkipLoadRequested = true
+                HsSkipSettingsRepository.load(mediaId) { settings ->
+                    runOnMainThread {
+                        if (hsSkipMediaId == mediaId) hsSkipSettings = settings
+                    }
+                }
+            }
+
+            hsSkipSettings?.takeIf { hsHistoryResumeResolvedKey == historyKey }?.let { settings ->
+                val currentSecond = position / 1000L
+                val episodeKey = "$mediaId|${hsMeta.id}"
+                if (settings.autoSkipIntroEnabled && settings.hasIntro &&
+                    currentSecond >= settings.skipIntroStartSeconds &&
+                    currentSecond < settings.skipIntroDurationSeconds &&
+                    hsAutoSkippedEpisodeKey != episodeKey
+                ) {
+                    hsAutoSkippedEpisodeKey = episodeKey
+                    player.seekTo(settings.skipIntroDurationSeconds * 1000L)
+                }
+            }
+        }
         if (!hasRequestedStamps) {
             hasRequestedStamps = true
             val fetchStamps = context?.let { ctx ->
@@ -1700,6 +1842,9 @@ class GeneratorPlayer : FullScreenPlayer() {
             currentMeta,
             nextMeta
         )
+        (currentMeta as? ResultEpisode)?.let { meta ->
+            HsHistoryRepository.record(meta, position, duration)
+        }
 
         var isOpVisible = false
         when (val meta = currentMeta) {
@@ -1719,7 +1864,22 @@ class GeneratorPlayer : FullScreenPlayer() {
                     }
                 }
 
-                if (meta.tvType.isAnimeOp()) isOpVisible = percentage < SKIP_OP_VIDEO_PERCENTAGE
+                val custom = hsSkipSettings
+                val currentSecond = position / 1000L
+                val insideCustomIntro = custom?.hasIntro == true &&
+                    currentSecond >= custom.skipIntroStartSeconds &&
+                    currentSecond < custom.skipIntroDurationSeconds
+                val builtInProvider = meta.apiName == "YANHH3D" || meta.apiName == "KKPHIM"
+                isOpVisible = insideCustomIntro || custom?.hasAdSkip == true ||
+                    (meta.tvType.isAnimeOp() && percentage < SKIP_OP_VIDEO_PERCENTAGE) ||
+                    (builtInProvider && percentage < 10)
+                playerBinding?.playerSkipOp?.setText(
+                    if (!insideCustomIntro && custom?.hasAdSkip == true) {
+                        R.string.hs_skip_ad
+                    } else {
+                        R.string.video_skip_op
+                    }
+                )
             }
         }
 
@@ -2090,12 +2250,27 @@ class GeneratorPlayer : FullScreenPlayer() {
         try {
             playerBinding?.apply {
                 playerEpisodeList.setRecycledViewPool(EpisodeAdapter.sharedPool)
+                val episodes = allMeta ?: emptyList()
                 playerEpisodeList.adapter = EpisodeAdapter(
                     false,
                     { episodeClick ->
                         if (episodeClick.action == ACTION_CLICK_DEFAULT) {
                             isNextEpisode = false
-                            releasePlayer()
+                            val currentEpisode =
+                                viewModel.state.generatorState?.meta as? ResultEpisode
+                            val selectedEpisode = episodeClick.position
+                                ?.let(episodes::getOrNull) as? ResultEpisode
+                            val changesOnlyKkphimAudio = currentEpisode?.apiName == "KKPHIM" &&
+                                selectedEpisode?.apiName == "KKPHIM" &&
+                                currentEpisode.parentId == selectedEpisode.parentId &&
+                                currentEpisode.episode == selectedEpisode.episode &&
+                                currentEpisode.seasonIndex != selectedEpisode.seasonIndex
+                            hsPendingPlaybackPosition = if (changesOnlyKkphimAudio) {
+                                player.getPosition()?.takeIf { it > 0L }
+                            } else {
+                                null
+                            }
+                            prepareForEpisodeChange()
                             playerEpisodeOverlay.isGone = true
                             episodeClick.position?.let { viewModel.loadThisEpisode(it) }
                         }
@@ -2110,7 +2285,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                     nextDown = FOCUS_SELF,
                     nextRight = FOCUS_SELF,
                 )
-                val episodes = allMeta ?: emptyList()
                 (playerEpisodeList.adapter as? EpisodeAdapter)?.submitList(episodes)
 
                 // Scroll to current episode
@@ -2155,6 +2329,26 @@ class GeneratorPlayer : FullScreenPlayer() {
             }
         } catch (e: Exception) {
             logError(e)
+        }
+    }
+
+    @MainThread
+    private fun prepareForEpisodeChange() {
+        player.saveData()
+        HsHistoryRepository.flushToCloud()
+        if (BuildConfig.Q10_LITE) {
+            // Keep the decoder, audio sink and Surface alive on the 1 GB Q10. The next
+            // online source replaces the MediaItem inside CS3IPlayer instead of creating
+            // a second ExoPlayer instance and causing a visible first-frame hitch.
+            player.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.Player)
+            currentSelectedSubtitles = null
+            currentSelectedLink = null
+            isPlayerActive.set(false)
+            binding?.overlayLoadingSkipButton?.isVisible = false
+            binding?.playerLoadingOverlay?.isVisible = true
+            uiReset()
+        } else {
+            releasePlayer()
         }
     }
 

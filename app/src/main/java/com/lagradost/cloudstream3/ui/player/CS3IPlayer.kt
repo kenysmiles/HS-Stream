@@ -74,6 +74,7 @@ import androidx.media3.ui.SubtitleView
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
 import com.lagradost.cloudstream3.AudioFile
+import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
 import com.lagradost.cloudstream3.CommonActivity.activity
@@ -84,6 +85,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.debugAssert
+import com.lagradost.cloudstream3.hs.diagnostics.HsPlayerDiagnostics
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.ui.player.CustomDecoder.Companion.fixSubtitleAlignment
@@ -291,16 +293,26 @@ class CS3IPlayer : IPlayer {
             playbackPosition = it
         }
 
-        // we want autoplay because of TV and UX
-        isPlaying = autoPlay ?: isPlaying
+        // Episode/server switches and resume should start without requiring a second
+        // click on TV. An explicit false from the caller is still respected.
+        isPlaying = autoPlay ?: true
 
-        // release the current exoplayer and cache
-        releasePlayer()
+        // Q10 keeps its decoder, audio sink and Surface alive while replacing an online
+        // media source. Recreating those objects is the visible one-frame hitch on this
+        // low-memory projector. Remove the per-item listener before attaching the next one.
+        val reuseOnlinePlayer = BuildConfig.Q10_LITE && link != null && exoPlayer != null
+        if (reuseOnlinePlayer) {
+            playerListener?.let { exoPlayer?.removeListener(it) }
+            playerListener = null
+            exoPlayer?.removeAnalyticsListener(tracksAnalyticsListener)
+        } else {
+            releasePlayer()
+        }
 
         if (link != null) {
             // only video support atm
             (imageGenerator as? PreviewGenerator)?.let { gen ->
-                if (preview) {
+                if (preview && !BuildConfig.Q10_LITE) {
                     gen.load(link, sameEpisode)
                 } else {
                     gen.clear(sameEpisode)
@@ -310,7 +322,7 @@ class CS3IPlayer : IPlayer {
             loadOnlinePlayer(context, link)
         } else if (data != null) {
             (imageGenerator as? PreviewGenerator)?.let { gen ->
-                if (preview) {
+                if (preview && !BuildConfig.Q10_LITE) {
                     gen.load(context, data, sameEpisode)
                 } else {
                     gen.clear(sameEpisode)
@@ -1100,10 +1112,11 @@ class CS3IPlayer : IPlayer {
                         context.getString(R.string.software_decoding_key),
                         -1
                     )
-                    val (isSoftwareDecodingEnabled, isSoftwareDecodingPreferred) = when (current) {
-                        0 -> true to false // HW+SW, aka on but prefer hw
-                        2 -> true to true // SW+HW, aka on but prefer sw
-                        1 -> false to false // HW, aka off
+                    val (isSoftwareDecodingEnabled, isSoftwareDecodingPreferred) = when {
+                        BuildConfig.Q10_LITE -> false to false
+                        current == 0 -> true to false // HW+SW, aka on but prefer hw
+                        current == 2 -> true to true // SW+HW, aka on but prefer sw
+                        current == 1 -> false to false // HW, aka off
                         // -1 = automatic
                         // We do not want tv to have software decoding, because of crashes
                         else -> isLayout(PHONE or EMULATOR) to false
@@ -1221,30 +1234,35 @@ class CS3IPlayer : IPlayer {
                         maxVideoHeight
                     )
                 )
-                // Allows any seeking to be +- 0.3s to allow for faster seeking
-                .setSeekParameters(SeekParameters(toleranceBeforeUs, toleranceAfterUs))
+                // The time bar supplies an absolute millisecond position. Exact seeking
+                // prevents long GOP streams from jumping back by tens of seconds/minutes.
+                .setSeekParameters(SeekParameters.EXACT)
                 .setLoadControl(
                     DefaultLoadControl.Builder()
                         .setTargetBufferBytes(
-                            if (cacheSize <= 0) {
+                            if (BuildConfig.Q10_LITE) {
+                                12 * 1024 * 1024
+                            } else if (cacheSize <= 0) {
                                 DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
                             } else {
                                 if (cacheSize > Int.MAX_VALUE) Int.MAX_VALUE else cacheSize.toInt()
                             }
                         )
                         .setBackBuffer(
-                            30000,
+                            if (BuildConfig.Q10_LITE) 5000 else 30000,
                             true
                         )
                         .setBufferDurationsMs(
-                            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                            if (videoBufferMs <= 0) {
+                            if (BuildConfig.Q10_LITE) 10000 else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                            if (BuildConfig.Q10_LITE) {
+                                30000
+                            } else if (videoBufferMs <= 0) {
                                 DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
                             } else {
                                 videoBufferMs.toInt()
                             },
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                            if (BuildConfig.Q10_LITE) 1500 else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                            if (BuildConfig.Q10_LITE) 3000 else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
                         ).build()
                 )
 
@@ -1361,9 +1379,8 @@ class CS3IPlayer : IPlayer {
                 source
             }
         }
-        return exoPlayerBuilder.build().apply {
+        return ((if (BuildConfig.Q10_LITE) exoPlayer else null) ?: exoPlayerBuilder.build()).apply {
             setPlayWhenReady(playWhenReady)
-            seekTo(currentWindow, playbackPosition)
             // Merge video, subtitles and external audio tracks
             val allSources = listOf(videoMediaSource) + subSources + audioSources
             setMediaSource(
@@ -1385,17 +1402,25 @@ class CS3IPlayer : IPlayer {
     ) {
         Log.i(TAG, "loadExo")
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
-        val maxVideoHeight = settingsManager.getInt(
+        val selectedMaxVideoHeight = settingsManager.getInt(
             context.getString(if (context.isUsingMobileData()) R.string.quality_pref_mobile_data_key else R.string.quality_pref_key),
             Int.MAX_VALUE
         )
+        // 720p is the safe default for Q10. A manually selected 1080p value is
+        // preserved, so this is a default rather than a hard resolution cap.
+        val maxVideoHeight = if (BuildConfig.Q10_LITE && selectedMaxVideoHeight == Int.MAX_VALUE) {
+            720
+        } else {
+            selectedMaxVideoHeight
+        }
 
         try {
             hasUsedFirstRender = false
 
             // ye this has to be a val for whatever reason
             // this makes no sense
-            exoPlayer = buildExoPlayer(
+            val previousPlayer = exoPlayer
+            val preparedPlayer = buildExoPlayer(
                 context,
                 mediaSlices,
                 subSources,
@@ -1410,8 +1435,13 @@ class CS3IPlayer : IPlayer {
                 audioSources = audioSources,
                 onlineSource = onlineSource,
             )
+            if (previousPlayer !== preparedPlayer) {
+                exoPlayer = preparedPlayer
+            }
 
-            event(PlayerAttachedEvent(exoPlayer))
+            if (previousPlayer !== preparedPlayer) {
+                event(PlayerAttachedEvent(exoPlayer))
+            }
             exoPlayer?.prepare()
 
             // For offline fragmented MP4s, FLAG_MERGE_FRAGMENTED_SIDX builds the SIDX seek map
@@ -1613,6 +1643,7 @@ class CS3IPlayer : IPlayer {
                         }
 
                         Player.STATE_BUFFERING -> {
+                            HsPlayerDiagnostics.recordBuffering()
                             updatedTime(source = PlayerEventSource.Player)
                         }
 
@@ -1988,6 +2019,31 @@ class CS3IPlayer : IPlayer {
     }
 
     private val tracksAnalyticsListener = object : AnalyticsListener {
+
+        override fun onVideoDecoderInitialized(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String,
+            initializedTimestampMs: Long,
+            initializationDurationMs: Long
+        ) {
+            HsPlayerDiagnostics.recordVideoDecoder(decoderName)
+        }
+
+        override fun onDroppedVideoFrames(
+            eventTime: AnalyticsListener.EventTime,
+            droppedFrames: Int,
+            elapsedMs: Long
+        ) {
+            HsPlayerDiagnostics.recordDroppedFrames(droppedFrames)
+        }
+
+        override fun onVideoFrameProcessingOffset(
+            eventTime: AnalyticsListener.EventTime,
+            totalProcessingOffsetUs: Long,
+            frameCount: Int
+        ) {
+            HsPlayerDiagnostics.recordProcessedFrames(frameCount)
+        }
 
         override fun onVideoInputFormatChanged(
             eventTime: AnalyticsListener.EventTime,

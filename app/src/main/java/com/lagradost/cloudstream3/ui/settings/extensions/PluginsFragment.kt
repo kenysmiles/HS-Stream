@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.ui.settings.extensions
 
 import android.os.Bundle
 import android.view.View
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SearchView
 import androidx.core.view.isVisible
 import androidx.lifecycle.ViewModelProvider
@@ -73,6 +74,12 @@ class PluginsFragment : BaseFragment<FragmentPluginsBinding>(
             dispatchBackPressed()
             return
         }
+
+        AlertDialog.Builder(requireContext())
+            .setTitle(R.string.hs_extension_warning_title)
+            .setMessage(R.string.hs_extension_warning_message)
+            .setPositiveButton(R.string.ok, null)
+            .show()
 
         setToolBarScrollFlags()
         setUpToolbar(repositoryData.name)

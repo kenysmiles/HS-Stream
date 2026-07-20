@@ -63,6 +63,7 @@ import com.google.common.collect.Comparators.min
 import com.jaredrummler.android.colorpicker.ColorPickerDialogListener
 import com.lagradost.cloudstream3.APIHolder.allProviders
 import com.lagradost.cloudstream3.APIHolder.apis
+import com.lagradost.cloudstream3.APIHolder.getApiFromNameNull
 import com.lagradost.cloudstream3.APIHolder.initAll
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.removeKey
@@ -80,6 +81,7 @@ import com.lagradost.cloudstream3.actions.temp.fcast.FcastManager
 import com.lagradost.cloudstream3.databinding.ActivityMainBinding
 import com.lagradost.cloudstream3.databinding.ActivityMainTvBinding
 import com.lagradost.cloudstream3.databinding.BottomResultviewPreviewBinding
+import com.lagradost.cloudstream3.hs.diagnostics.HsPlayerDiagnostics
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
@@ -158,6 +160,7 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper.migrateResumeWatching
 import com.lagradost.cloudstream3.utils.Event
 import com.lagradost.cloudstream3.utils.ImageLoader.loadImage
 import com.lagradost.cloudstream3.utils.InAppUpdater.runAutoUpdate
+import com.lagradost.cloudstream3.hs.update.HsReleaseUpdater
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showBottomDialog
 import com.lagradost.cloudstream3.utils.SnackbarHelper.showSnackbar
 import com.lagradost.cloudstream3.utils.TvChannelUtils
@@ -1200,8 +1203,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         setNavigationBarColorCompat(R.attr.primaryGrayBackground)
         updateLocale()
         super.onCreate(savedInstanceState)
+        HsPlayerDiagnostics.markActivityReady()
         try {
-            if (isCastApiAvailable()) {
+            if (!BuildConfig.Q10_LITE && isCastApiAvailable()) {
                 CastContext.getSharedInstance(this) { it.run() }
                     .addOnSuccessListener { mSessionManager = it.sessionManager }
             }
@@ -1350,44 +1354,14 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         } else if (lastError == null) {
             ioSafe {
                 DataStoreHelper.currentHomePage?.let { homeApi ->
-                    mainPluginsLoadedEvent.invoke(loadSinglePlugin(this@MainActivity, homeApi))
+                    // Built-in providers are ready immediately. External .cs3 files are
+                    // loaded only when selected, avoiding a startup PathClassLoader burst.
+                    mainPluginsLoadedEvent.invoke(
+                        getApiFromNameNull(homeApi) != null ||
+                            loadSinglePlugin(this@MainActivity, homeApi)
+                    )
                 } ?: run {
                     mainPluginsLoadedEvent.invoke(false)
-                }
-
-                ioSafe {
-                    if (settingsManager.getBoolean(
-                            getString(R.string.auto_update_plugins_key),
-                            true
-                        )
-                    ) {
-                        PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_updateAllOnlinePluginsAndLoadThem(
-                            this@MainActivity
-                        )
-                    } else {
-                        ___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(this@MainActivity)
-                    }
-
-                    //Automatically download not existing plugins, using mode specified.
-                    val autoDownloadPlugin = AutoDownloadMode.getEnum(
-                        settingsManager.getInt(
-                            getString(R.string.auto_download_plugins_key),
-                            0
-                        )
-                    ) ?: AutoDownloadMode.Disable
-                    if (autoDownloadPlugin != AutoDownloadMode.Disable) {
-                        PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_downloadNotExistingPluginsAndLoad(
-                            this@MainActivity,
-                            autoDownloadPlugin
-                        )
-                    }
-                }
-
-                ioSafe {
-                    PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(
-                        this@MainActivity,
-                        false
-                    )
                 }
 
 // Add your channel creation here
@@ -1894,7 +1868,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }*/
 
 
-        if (!checkWrite()) {
+        if (!BuildConfig.Q10_LITE && !checkWrite()) {
             requestRW()
             if (checkWrite()) return
         }
@@ -1980,10 +1954,12 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         handleAppIntent(intent)
 
         ioSafe {
-            runAutoUpdate()
+            HsReleaseUpdater.check(this@MainActivity)
         }
 
-        FcastManager().init(this, false)
+        if (!BuildConfig.Q10_LITE) {
+            FcastManager().init(this, false)
+        }
 
         APIRepository.dubStatusActive = getApiDubstatusSettings()
 
@@ -2023,6 +1999,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 // If no plugins bring up extensions screen
             } else if (PluginManager.getPluginsOnline().isEmpty()
                 && PluginManager.getPluginsLocal().isEmpty()
+                && apis.isEmpty()
 //                && PREBUILT_REPOSITORIES.isNotEmpty()
             ) {
                 navController.navigate(
@@ -2050,7 +2027,9 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         }
 
         // Start the download queue
-        DownloadQueueManager.init(this)
+        if (!BuildConfig.Q10_LITE) {
+            DownloadQueueManager.init(this)
+        }
     }
 
     /** Biometric stuff **/

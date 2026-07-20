@@ -42,6 +42,7 @@ import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.databinding.FragmentSearchBinding
 import com.lagradost.cloudstream3.databinding.HomeSelectMainpageBinding
+import com.lagradost.cloudstream3.hs.providers.KKPhimSearchFilters
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.observe
@@ -284,6 +285,7 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
         binding.searchFilter.setOnClickListener { searchView ->
             searchView?.context?.let { ctx ->
                 val validAPIs = ctx.filterProviderByPreferredMedia(hasHomePageIsRequired = false)
+                val previousKKPhimFilters = KKPhimSearchFilters.current
                 var currentValidApis = listOf<MainAPI>()
                 val currentSelectedApis = if (selectedApis.isEmpty()) validAPIs.map { it.name }
                     .toMutableSet() else selectedApis
@@ -313,6 +315,11 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                     val applyBtt = dialog.findViewById<MaterialButton>(R.id.apply_btt)
 
                     val listView = dialog.findViewById<ListView>(R.id.listview1)
+                    val kkPhimControls = if (validAPIs.any { it.name == "KKPHIM" }) {
+                        KKPhimFilterControls(ctx, previousKKPhimFilters).also { controls ->
+                            listView?.addHeaderView(controls.root, null, false)
+                        }
+                    } else null
                     val arrayAdapter = ArrayAdapter<String>(ctx, R.layout.sort_bottom_single_choice)
                     listView?.adapter = arrayAdapter
                     listView?.choiceMode = AbsListView.CHOICE_MODE_MULTIPLE
@@ -392,11 +399,15 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                     }
 
                     dialog.setOnDismissListener {
+                        kkPhimControls?.value()?.let { KKPhimSearchFilters.current = it }
                         DataStoreHelper.searchPreferenceProviders = currentSelectedApis.toList()
                         selectedApis = currentSelectedApis
 
                         // run search when dialog is close
-                        if (previousSelectedApis != selectedApis.toSet() || previousSelectedSearchTypes != selectedSearchTypes.toSet()) {
+                        if (previousSelectedApis != selectedApis.toSet() ||
+                            previousSelectedSearchTypes != selectedSearchTypes.toSet() ||
+                            previousKKPhimFilters != KKPhimSearchFilters.current
+                        ) {
                             search(binding.mainSearch.query.toString())
                         }
                     }

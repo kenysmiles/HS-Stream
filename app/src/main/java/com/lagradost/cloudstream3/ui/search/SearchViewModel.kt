@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.APIHolder.apis
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKey
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.getKeys
 import com.lagradost.cloudstream3.CloudStreamApp.Companion.setKey
+import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.amap
@@ -229,11 +230,12 @@ class SearchViewModel : ViewModel() {
             lastQuery = query
 
             withContext(Dispatchers.IO) { // This interrupts UI otherwise
-                repos.filter { a ->
+                val activeRepositories = repos.filter { a ->
                     (ignoreSettings || (providersActive.isEmpty() || providersActive.contains(a.name))) && (!isQuickSearch || a.hasQuickSearch)
-                }.amap { a -> // Parallel
+                }
+                suspend fun searchRepository(a: APIRepository) {
                     val search = if (isQuickSearch) a.quickSearch(query) else a.search(query, 1)
-                    if (currentSearchIndex != currentIndex) return@amap
+                    if (currentSearchIndex != currentIndex) return
                     if (search is Resource.Success) {
                         val searchValue = search.value
                         expandableSearches[a.name] =
@@ -241,6 +243,16 @@ class SearchViewModel : ViewModel() {
                     }
 
                     _currentSearch.postValue(expandableSearches)
+                }
+                if (BuildConfig.Q10_LITE) {
+                    // Parallel provider searches retain several response graphs and
+                    // classloaders at once. The 1 GB Q10 deliberately searches one by one.
+                    for (repository in activeRepositories) {
+                        if (currentSearchIndex != currentIndex) break
+                        searchRepository(repository)
+                    }
+                } else {
+                    activeRepositories.amap(::searchRepository)
                 }
 
                 if (currentSearchIndex != currentIndex) return@withContext // this should prevent rewrite of existing data bug

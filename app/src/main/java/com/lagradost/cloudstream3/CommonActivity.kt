@@ -37,6 +37,7 @@ import com.lagradost.cloudstream3.CloudStreamApp.Companion.removeKey
 import com.lagradost.cloudstream3.actions.OpenInAppAction
 import com.lagradost.cloudstream3.actions.VideoClickActionHolder
 import com.lagradost.cloudstream3.databinding.ToastBinding
+import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviders
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.syncproviders.AccountManager
 import com.lagradost.cloudstream3.ui.home.HomeChildItemAdapter
@@ -243,13 +244,14 @@ object CommonActivity {
 
     fun init(act: Activity) {
         setActivityInstance(act)
-        ioSafe { Torrent.deleteAllFiles() }
+        if (!BuildConfig.Q10_LITE) ioSafe { Torrent.deleteAllFiles() }
         val componentActivity = activity as? ComponentActivity ?: return
 
         componentActivity.updateLocale()
         componentActivity.updateTv()
         AccountManager.initMainAPI()
-        NewPipe.init(DownloaderTestImpl.getInstance())
+        HsBuiltInProviders.register()
+        if (!BuildConfig.Q10_LITE) NewPipe.init(DownloaderTestImpl.getInstance())
 
         MainActivity.activityResultLauncher =
             componentActivity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->

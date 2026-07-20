@@ -97,6 +97,11 @@ data class PluginWrapper(
 
 object RepositoryManager {
     const val ONLINE_PLUGINS_FOLDER = "Extensions"
+    const val VIETNAMESE_MOVIE_REPOSITORY_URL =
+        "https://gitlab.com/tearrs/movie/-/raw/main/repo.json"
+    private val defaultRepositories = arrayOf(
+        RepositoryData("Vietnamese Movie", VIETNAMESE_MOVIE_REPOSITORY_URL)
+    )
     val PREBUILT_REPOSITORIES: Array<RepositoryData> by lazy {
         getKey("PREBUILT_REPOSITORIES") ?: emptyArray()
     }
@@ -186,7 +191,8 @@ object RepositoryManager {
         context: Context,
         pluginUrl: String,
         file: File,
-        expectedFileHash: String?
+        expectedFileHash: String?,
+        expectedFileSize: Long? = null,
     ): File? {
         return safeAsync {
             val parentDir = file.parentFile ?: return@safeAsync null
@@ -201,6 +207,14 @@ object RepositoryManager {
                 tempFile.outputStream().use { fileSteam ->
                     body.copyTo(fileSteam)
                 }
+            }
+
+            if (expectedFileSize != null && expectedFileSize >= 0L && tempFile.length() != expectedFileSize) {
+                val actualSize = tempFile.length()
+                tempFile.delete()
+                throw IllegalStateException(
+                    "Extension size mismatch for '${file.name}'. Expected $expectedFileSize bytes, got $actualSize bytes."
+                )
             }
 
             if (expectedFileHash != null) {
@@ -232,7 +246,7 @@ object RepositoryManager {
     }
 
     fun getRepositories(): Array<RepositoryData> {
-        return getKey(REPOSITORIES_KEY) ?: emptyArray()
+        return getKey(REPOSITORIES_KEY) ?: defaultRepositories
     }
 
     // Don't want to read before we write in another thread

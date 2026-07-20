@@ -491,9 +491,12 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         player.setPlaybackSpeed(speed)
     }
 
-    private fun skipOp() {
+    protected open fun skipOp() {
         player.seekTime(85000) // skip 85s
     }
+
+    /** Provider/application specific per-title skip settings. */
+    protected open fun showCustomSkipSettings(): Boolean = false
 
     private fun showSubtitleOffsetDialog() {
         val ctx = context ?: return
@@ -1229,6 +1232,9 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 autoHide()
                 skipOp()
             }
+            playerSkipOp.setOnLongClickListener {
+                showCustomSkipSettings()
+            }
 
             playerSkipEpisode.setOnClickListener {
                 autoHide()
@@ -1260,6 +1266,9 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
             playerSourcesBtt.setOnClickListener {
                 showMirrorsDialogue()
+            }
+            playerSourcesBtt.setOnLongClickListener {
+                showCustomSkipSettings()
             }
 
             playerTracksBtt.setOnClickListener {

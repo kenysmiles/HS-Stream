@@ -47,6 +47,7 @@ import com.github.rubensousa.previewseekbar.media3.PreviewTimeBar
 import com.lagradost.cloudstream3.CommonActivity.isInPIPMode
 import com.lagradost.cloudstream3.CommonActivity.screenWidth
 import com.lagradost.cloudstream3.CommonActivity.showToast
+import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.mvvm.logError
@@ -397,12 +398,18 @@ class PlayerView @JvmOverloads constructor(
                 val ctx = context
                 val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
                 val cs3 = player as? CS3IPlayer ?: return
-                cs3.cacheSize =
-                    settingsManager.getInt(context.getString(R.string.video_buffer_size_key), 0) * 1024L * 1024L
-                cs3.simpleCacheSize =
-                    settingsManager.getInt(context.getString(R.string.video_buffer_disk_key), 0) * 1024L * 1024L
-                cs3.videoBufferMs =
-                    settingsManager.getInt(context.getString(R.string.video_buffer_length_key), 0) * 1000L
+                if (BuildConfig.Q10_LITE) {
+                    cs3.cacheSize = 12L * 1024L * 1024L
+                    cs3.simpleCacheSize = 64L * 1024L * 1024L
+                    cs3.videoBufferMs = 30_000L
+                } else {
+                    cs3.cacheSize =
+                        settingsManager.getInt(context.getString(R.string.video_buffer_size_key), 0) * 1024L * 1024L
+                    cs3.simpleCacheSize =
+                        settingsManager.getInt(context.getString(R.string.video_buffer_disk_key), 0) * 1024L * 1024L
+                    cs3.videoBufferMs =
+                        settingsManager.getInt(context.getString(R.string.video_buffer_length_key), 0) * 1000L
+                }
             } catch (e: Exception) {
                 logError(e)
             }

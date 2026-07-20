@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.POST_NOTIFICATIONS"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+        tools:node="remove" />
+
+    <application
+        android:largeHeap="false"
+        tools:replace="android:largeHeap">
+        <meta-data
+            android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
+            tools:node="remove" />
+
+        <activity
+            android:name=".ui.player.DownloadedPlayerActivity"
+            tools:node="remove" />
+        <activity
+            android:name=".ui.ControllerActivity"
+            tools:node="remove" />
+        <receiver
+            android:name=".receivers.VideoDownloadRestartReceiver"
+            tools:node="remove" />
+        <service
+            android:name=".services.VideoDownloadService"
+            tools:node="remove" />
+        <service
+            android:name=".services.DownloadQueueService"
+            tools:node="remove" />
+        <service
+            android:name=".services.PackageInstallerService"
+            tools:node="remove" />
+    </application>
+</manifest>

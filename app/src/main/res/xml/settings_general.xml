@@ -82,7 +82,16 @@
 
         <Preference
             android:icon="@drawable/ic_github_logo"
-            android:title="@string/github"
+            android:title="@string/hs_source_code"
+            app:summary="https://github.com/kenysmiles/HS-Stream">
+            <intent
+                android:action="android.intent.action.VIEW"
+                android:data="https://github.com/kenysmiles/HS-Stream" />
+        </Preference>
+
+        <Preference
+            android:icon="@drawable/ic_github_logo"
+            android:title="@string/hs_upstream_source"
             app:summary="https://github.com/recloudstream/cloudstream">
             <intent
                 android:action="android.intent.action.VIEW"

@@ -10,6 +10,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.ui.SubtitleView
 import androidx.viewbinding.ViewBinding
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.ui.BaseFragment
 
 enum class PlayerResize(@StringRes val nameRes: Int) {
@@ -136,6 +137,7 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
 
     override fun onPause() {
         playerHostView?.releaseKeyEventListener()
+        HsHistoryRepository.flushToCloud()
         super.onPause()
     }
 

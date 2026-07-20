@@ -2,6 +2,13 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.2
+
+- sửa KKPHIM theo endpoint chính thức, chặn phản hồi không phải JSON và tự dùng trang danh sách dự phòng khi API lỗi;
+- thêm lớp nhận dạng tương thích lúc nạp `.cs3` để extension CloudStream hoạt động trong package HS Stream;
+- màn tài khoản chỉ hiện trạng thái đồng bộ và nút đăng xuất/ngắt liên kết sau khi đã đăng nhập;
+- cập nhật toàn bộ launcher icon và banner TV theo biểu tượng HS Stream mới.
+
 ## 2.0.1
 
 - hoàn tất nhận dạng HS Stream, icon, deep link, thư mục dữ liệu và kênh thông báo riêng;

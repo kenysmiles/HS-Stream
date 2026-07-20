@@ -6,6 +6,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
 import android.content.res.Resources
@@ -117,6 +119,26 @@ object PluginManager {
 
     const val TAG = "PluginManager"
     private const val QUARANTINED_PLUGINS_KEY = "HS_QUARANTINED_PLUGINS"
+    private const val LEGACY_PLUGIN_PACKAGE = "com.lagradost.cloudstream3"
+
+    /**
+     * Existing .cs3 extensions are compiled for CloudStream's runtime identity. Some extensions
+     * verify that identity during load and otherwise silently skip registering their providers.
+     * Expose the legacy identity only to extension startup code; the installed application keeps
+     * the com.hsplayer.app package, HS Stream label and its own storage/signing identity.
+     */
+    private class LegacyPluginContext(base: Context) : ContextWrapper(base) {
+        override fun getPackageName(): String = LEGACY_PLUGIN_PACKAGE
+
+        override fun getApplicationInfo(): ApplicationInfo =
+            ApplicationInfo(super.getApplicationInfo()).apply {
+                packageName = LEGACY_PLUGIN_PACKAGE
+                labelRes = 0
+                nonLocalizedLabel = "CloudStream"
+            }
+
+        override fun getApplicationContext(): Context = this
+    }
 
     private var quarantinedPluginPaths: Set<String>
         get() = getKey(QUARANTINED_PLUGINS_KEY) ?: emptySet()
@@ -684,7 +706,7 @@ object PluginManager {
                 urlPlugins[data.url ?: filePath] = pluginInstance
             }
             if (pluginInstance is Plugin) {
-                pluginInstance.load(context)
+                pluginInstance.load(LegacyPluginContext(context))
             } else {
                 pluginInstance.load()
             }

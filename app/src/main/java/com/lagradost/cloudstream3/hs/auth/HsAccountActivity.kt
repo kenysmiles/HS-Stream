@@ -30,8 +30,7 @@ class HsAccountActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Tài khoản HS Stream"
-        setContentView(buildContent())
-        refreshStatus()
+        render()
     }
 
     private fun buildContent(): View {
@@ -42,6 +41,21 @@ class HsAccountActivity : AppCompatActivity() {
         }
         status = TextView(this).apply { textSize = 18f }
         content.addView(status, matchWrap())
+        refreshStatus()
+
+        val hasAccount = HsAuthManager.isAccountSignedIn() ||
+            HsAuthManager.currentHistoryOwnerUid() != null
+        if (hasAccount) {
+            content.addView(TextView(this).apply {
+                text = "Lịch sử xem và cài đặt phim đang được đồng bộ theo tài khoản này."
+                textSize = 15f
+            }, matchWrap(top = 16))
+            content.addView(button(if (BuildConfig.Q10_LITE) "Ngắt liên kết" else "Đăng xuất") {
+                HsAuthManager.signOut()
+                render()
+            }, matchWrap(top = 24))
+            return ScrollView(this).apply { addView(content) }
+        }
 
         if (!BuildConfig.Q10_LITE) {
             content.addView(button("Đăng nhập bằng Google") {
@@ -75,7 +89,7 @@ class HsAccountActivity : AppCompatActivity() {
                                 toast("Nhập mã này trên điện thoại đã đăng nhập")
                             } else {
                                 toast("Đã liên kết tài khoản")
-                                refreshStatus()
+                                render()
                             }
                         }.onFailure { toast(it.message ?: "Không tạo được mã ghép") }
                     }
@@ -87,12 +101,11 @@ class HsAccountActivity : AppCompatActivity() {
             }, matchWrap(top = 8))
         }
 
-        content.addView(button("Đăng xuất") {
-            HsAuthManager.signOut()
-            refreshStatus()
-        }, matchWrap(top = 24))
-
         return ScrollView(this).apply { addView(content) }
+    }
+
+    private fun render() {
+        setContentView(buildContent())
     }
 
     private fun showResult(result: Result<Unit>) = runOnUiThread {

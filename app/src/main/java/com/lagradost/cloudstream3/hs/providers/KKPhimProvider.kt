@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.hs.providers
 
+import android.util.Log
 import com.lagradost.cloudstream3.BuildConfig
+import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.MainAPI
@@ -27,6 +29,7 @@ import com.lagradost.cloudstream3.hs.providers.HsProviderSupport.objects
 import com.lagradost.cloudstream3.hs.providers.HsProviderSupport.text
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
 
 class KKPhimProvider : MainAPI() {
     override var name = "KKPHIM"
@@ -43,11 +46,43 @@ class KKPhimProvider : MainAPI() {
         MainPageData("Phim lẻ", "phim-le", true),
         MainPageData("Hoạt hình", "hoat-hinh", true)
     )
-    override val getMainPageTimeoutMs = 15_000L
-    override val searchTimeoutMs = 15_000L
-    override val loadTimeoutMs = 20_000L
+    override val getMainPageTimeoutMs = 30_000L
+    override val searchTimeoutMs = 30_000L
+    override val loadTimeoutMs = 30_000L
 
-    private suspend fun json(url: String): JSONObject = JSONObject(app.get(url).text)
+    private val apiHeaders
+        get() = mapOf(
+            "Accept" to "application/json, text/plain, */*",
+            "User-Agent" to "Mozilla/5.0 (Android; HS Stream/${BuildConfig.VERSION_NAME})",
+            "Referer" to "https://www.kkphim.com/"
+        )
+
+    private suspend fun json(vararg urls: String): JSONObject {
+        urls.distinct().forEach { url ->
+            try {
+                val response = app.get(
+                    url,
+                    headers = apiHeaders,
+                    allowRedirects = true,
+                    timeout = 7
+                )
+                val body = response.text.trim().removePrefix("\uFEFF")
+                if (!response.okhttpResponse.isSuccessful || !body.startsWith('{')) {
+                    Log.w(
+                        TAG,
+                        "KKPHIM returned HTTP ${response.okhttpResponse.code} or non-JSON content for $url"
+                    )
+                    return@forEach
+                }
+                return JSONObject(body)
+            } catch (error: Throwable) {
+                Log.w(TAG, "KKPHIM request failed for $url", error)
+            }
+        }
+        throw ErrorLoadingException(
+            "KKPHIM đang tạm thời không trả về dữ liệu hợp lệ. Anh vui lòng thử kết nối lại."
+        )
+    }
 
     private fun dataObject(root: JSONObject): JSONObject = root.optJSONObject("data") ?: root
 
@@ -64,13 +99,52 @@ class KKPhimProvider : MainAPI() {
         }
     }
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = if (request.data == "new") {
-            "$mainUrl/v1/api/danh-sach?page=$page&limit=24"
-        } else {
-            "$mainUrl/v1/api/danh-sach/${request.data}?page=$page&limit=24"
+    private suspend fun htmlHomePage(page: Int, request: MainPageRequest): HomePageResponse {
+        val listSlug = if (request.data == "new") "phim-moi" else request.data
+        val siteUrl = "https://img.phimapi.com/danh-sach/$listSlug?page=$page"
+        val response = app.get(
+            siteUrl,
+            headers = apiHeaders,
+            allowRedirects = true,
+            timeout = 10
+        )
+        if (!response.okhttpResponse.isSuccessful) {
+            throw ErrorLoadingException("KKPHIM đang bảo trì danh sách phim. Anh vui lòng thử lại sau.")
         }
-        val root = json(url)
+        val document = Jsoup.parse(response.text, siteUrl)
+        val type = if (request.data == "phim-le") TvType.Movie else TvType.TvSeries
+        val items = document.select("tbody tr").mapNotNull { row ->
+            val anchor = row.selectFirst("a.info-title") ?: return@mapNotNull null
+            val slug = anchor.attr("href").substringBefore('?').substringAfterLast('/').trim()
+            if (slug.isBlank()) return@mapNotNull null
+            newMovieSearchResponse(anchor.text().trim(), "$mainUrl/phim/${encode(slug)}", type) {
+                posterUrl = row.selectFirst(".poster-wrap img")?.absUrl("src")?.takeIf(String::isNotBlank)
+                year = row.select("td").getOrNull(1)?.text()?.trim()?.toIntOrNull()
+            }
+        }.take(24)
+        if (items.isEmpty()) {
+            throw ErrorLoadingException("KKPHIM chưa trả về danh sách phim. Anh vui lòng thử lại sau.")
+        }
+        Log.i(TAG, "Using the KKPHIM website fallback for ${request.data}, page $page")
+        return newHomePageResponse(
+            listOf(HomePageList(request.name, items)),
+            document.selectFirst(".pagination a[rel=next]") != null
+        )
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val root = try {
+            if (request.data == "new") {
+                json(
+                    "$mainUrl/danh-sach/phim-moi-cap-nhat?page=$page",
+                    "$mainUrl/v1/api/danh-sach?page=$page&limit=24"
+                )
+            } else {
+                json("$mainUrl/v1/api/danh-sach/${request.data}?page=$page&limit=24")
+            }
+        } catch (_: ErrorLoadingException) {
+            return htmlHomePage(page, request)
+        }
         val items = itemArray(root).objects().map(::movieResponse)
         val pagination = dataObject(root).optJSONObject("params")?.optJSONObject("pagination")
             ?: root.optJSONObject("pagination")
@@ -101,7 +175,10 @@ class KKPhimProvider : MainAPI() {
 
     override suspend fun load(url: String) = run {
         val slug = java.net.URLDecoder.decode(url.substringAfterLast('/'), Charsets.UTF_8.name())
-        val root = json("$mainUrl/v1/api/phim/${encode(slug)}")
+        val root = json(
+            "$mainUrl/phim/${encode(slug)}",
+            "$mainUrl/v1/api/phim/${encode(slug)}"
+        )
         val responseData = dataObject(root)
         val movie = responseData.optJSONObject("item")
             ?: root.optJSONObject("movie")
@@ -194,5 +271,9 @@ class KKPhimProvider : MainAPI() {
         url.substringBefore('?').endsWith(".m3u8", true) -> ExtractorLinkType.M3U8
         url.substringBefore('?').endsWith(".mpd", true) -> ExtractorLinkType.DASH
         else -> ExtractorLinkType.VIDEO
+    }
+
+    private companion object {
+        const val TAG = "KKPhimProvider"
     }
 }

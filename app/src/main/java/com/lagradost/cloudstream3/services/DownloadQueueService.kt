@@ -48,7 +48,7 @@ import kotlin.time.Duration.Companion.seconds
 class DownloadQueueService : Service() {
     companion object {
         const val TAG = "DownloadQueueService"
-        const val DOWNLOAD_QUEUE_CHANNEL_ID = "cloudstream3.download.queue"
+        const val DOWNLOAD_QUEUE_CHANNEL_ID = "hsstream.download.queue"
         const val DOWNLOAD_QUEUE_CHANNEL_NAME = "Download queue service"
         const val DOWNLOAD_QUEUE_CHANNEL_DESCRIPTION = "App download queue notification."
         const val DOWNLOAD_QUEUE_NOTIFICATION_ID = 917194232 // Random unique

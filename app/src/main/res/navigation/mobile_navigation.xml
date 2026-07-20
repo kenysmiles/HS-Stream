@@ -308,6 +308,36 @@
     </fragment>
 
     <fragment
+        android:id="@+id/navigation_yanhh3d"
+        android:name="com.lagradost.cloudstream3.ui.home.HomeFragment"
+        android:label="@string/source_yanhh3d"
+        app:enterAnim="@anim/enter_anim"
+        app:exitAnim="@anim/exit_anim"
+        app:popEnterAnim="@anim/enter_anim"
+        app:popExitAnim="@anim/exit_anim"
+        tools:layout="@layout/fragment_home">
+        <argument
+            android:name="hs_provider_name"
+            android:defaultValue="YANHH3D"
+            app:argType="string" />
+    </fragment>
+
+    <fragment
+        android:id="@+id/navigation_kkphim"
+        android:name="com.lagradost.cloudstream3.ui.home.HomeFragment"
+        android:label="@string/source_kkphim"
+        app:enterAnim="@anim/enter_anim"
+        app:exitAnim="@anim/exit_anim"
+        app:popEnterAnim="@anim/enter_anim"
+        app:popExitAnim="@anim/exit_anim"
+        tools:layout="@layout/fragment_home">
+        <argument
+            android:name="hs_provider_name"
+            android:defaultValue="KKPHIM"
+            app:argType="string" />
+    </fragment>
+
+    <fragment
         android:id="@+id/navigation_search"
         android:name="com.lagradost.cloudstream3.ui.search.SearchFragment"
         android:label="@string/title_search"

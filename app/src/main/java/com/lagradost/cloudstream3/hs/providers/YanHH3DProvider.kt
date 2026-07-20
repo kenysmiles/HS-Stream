@@ -143,6 +143,10 @@ class YanHH3DProvider : MainAPI() {
         val streamUrl = payload.getString("streamUrl")
         callback(newExtractorLink(name, "YANHH3D", streamUrl, inferType(streamUrl)) {
             quality = if (BuildConfig.Q10_LITE) 720 else 1080
+            headers = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Android; HS Stream)",
+                "Accept" to "*/*"
+            )
         })
         return true
     }
@@ -150,6 +154,9 @@ class YanHH3DProvider : MainAPI() {
     private fun inferType(url: String): ExtractorLinkType = when {
         url.substringBefore('?').endsWith(".m3u8", true) -> ExtractorLinkType.M3U8
         url.substringBefore('?').endsWith(".mpd", true) -> ExtractorLinkType.DASH
+        // YANHH3D serves HLS playlists through playlist.php, so the file suffix
+        // cannot be used to infer a progressive video stream.
+        url.substringBefore('?').endsWith(".php", true) -> ExtractorLinkType.M3U8
         else -> ExtractorLinkType.VIDEO
     }
 

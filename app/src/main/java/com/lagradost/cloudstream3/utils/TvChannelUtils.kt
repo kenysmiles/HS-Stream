@@ -144,7 +144,7 @@ object TvChannelUtils {
             .setAppLinkIconUri(iconUri)
             .setDisplayName(context.getString(R.string.app_name))
             .setAppLinkIntent(Intent(Intent.ACTION_VIEW).apply {
-                data = "cloudstreamapp://open".toUri()
+                data = "hsstreamapp://open".toUri()
             })
             .setInputId(inputId)
             .build()

@@ -2,6 +2,14 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.1
+
+- hoàn tất nhận dạng HS Stream, icon, deep link, thư mục dữ liệu và kênh thông báo riêng;
+- tách YANHH3D và KKPHIM thành hai mục menu riêng bên dưới Trang chủ;
+- cập nhật API KKPHIM, nhận đúng luồng HLS `.php` của YANHH3D;
+- hỗ trợ URL repository chuyển hướng và xác minh/tải `.cs3` từ GitLab;
+- đóng màn hình tài khoản ngay sau khi đăng nhập thành công và đồng bộ lịch sử.
+
 Các sửa đổi chính:
 
 - đổi package phát hành thành `com.hsplayer.app`, phiên bản `2.0.0` (`7`);

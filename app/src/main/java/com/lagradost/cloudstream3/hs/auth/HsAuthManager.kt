@@ -68,6 +68,7 @@ object HsAuthManager {
         auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
             .addOnSuccessListener {
                 clearLinkedOwner()
+                syncHistoryAfterLogin()
                 callback(Result.success(Unit))
             }
             .addOnFailureListener { callback(Result.failure(it)) }
@@ -77,6 +78,7 @@ object HsAuthManager {
         auth.signInWithEmailAndPassword(email.trim(), password)
             .addOnSuccessListener {
                 clearLinkedOwner()
+                syncHistoryAfterLogin()
                 callback(Result.success(Unit))
             }
             .addOnFailureListener { callback(Result.failure(it)) }
@@ -86,6 +88,7 @@ object HsAuthManager {
         auth.createUserWithEmailAndPassword(email.trim(), password)
             .addOnSuccessListener {
                 clearLinkedOwner()
+                syncHistoryAfterLogin()
                 callback(Result.success(Unit))
             }
             .addOnFailureListener { callback(Result.failure(it)) }
@@ -165,5 +168,10 @@ object HsAuthManager {
             appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().remove(LINKED_OWNER).apply()
         }
+    }
+
+    private fun syncHistoryAfterLogin() {
+        HsHistoryRepository.mergeFromCloud()
+        HsHistoryRepository.flushToCloud()
     }
 }

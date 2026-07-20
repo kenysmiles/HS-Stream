@@ -106,7 +106,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
 
-const val DOWNLOAD_CHANNEL_ID = "cloudstream3.general"
+const val DOWNLOAD_CHANNEL_ID = "hsstream.general"
 const val DOWNLOAD_CHANNEL_NAME = "Downloads"
 const val DOWNLOAD_CHANNEL_DESCRIPT = "The download notification channel"
 

@@ -132,15 +132,15 @@ abstract class AccountManager {
             SyncRepo(localListApi)
         )
 
-        const val APP_STRING = "cloudstreamapp"
-        const val APP_STRING_REPO = "cloudstreamrepo"
-        const val APP_STRING_PLAYER = "cloudstreamplayer"
+        const val APP_STRING = "hsstreamapp"
+        const val APP_STRING_REPO = "hsstreamrepo"
+        const val APP_STRING_PLAYER = "hsstreamplayer"
 
         // Instantly start the search given a query
-        const val APP_STRING_SEARCH = "cloudstreamsearch"
+        const val APP_STRING_SEARCH = "hsstreamsearch"
 
         // Instantly resume watching a show
-        const val APP_STRING_RESUME_WATCHING = "cloudstreamcontinuewatching"
+        const val APP_STRING_RESUME_WATCHING = "hsstreamcontinuewatching"
 
         const val APP_STRING_SHARE = "csshare"
 

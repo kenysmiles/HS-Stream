@@ -525,11 +525,12 @@ object AppContextUtils {
 
     fun Activity.loadRepository(url: String) {
         ioSafe {
-            val repo = RepositoryManager.parseRepository(url) ?: return@ioSafe
+            val resolvedUrl = RepositoryManager.parseRepoUrl(url) ?: return@ioSafe
+            val repo = RepositoryManager.parseRepository(resolvedUrl) ?: return@ioSafe
             val data = RepositoryData(
                 repo.iconUrl ?: "",
                 repo.name,
-                url
+                resolvedUrl
             )
             RepositoryManager.addRepository(data)
             main {

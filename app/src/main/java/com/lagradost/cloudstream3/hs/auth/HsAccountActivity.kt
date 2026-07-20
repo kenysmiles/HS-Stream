@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3.hs.auth
 
+import android.app.Activity
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -97,7 +98,8 @@ class HsAccountActivity : AppCompatActivity() {
     private fun showResult(result: Result<Unit>) = runOnUiThread {
         result.onSuccess {
             toast("Thành công")
-            refreshStatus()
+            setResult(Activity.RESULT_OK)
+            finish()
         }.onFailure { toast(it.message ?: "Không thể đăng nhập") }
     }
 

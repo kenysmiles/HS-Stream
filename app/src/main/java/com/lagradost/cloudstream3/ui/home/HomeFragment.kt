@@ -87,6 +87,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
     BindingCreator.Bind(FragmentHomeBinding::bind)
 ) {
     companion object {
+        const val HS_PROVIDER_ARGUMENT = "hs_provider_name"
+        private val menuOnlyProviders = setOf("YANHH3D", "KKPHIM")
+
         // Used for configuration changed events to fix any popups that are not attached to a fragment
         val configEvent = EmptyEvent()
         var currentSpan = 1
@@ -367,7 +370,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
 
         fun Context.selectHomepage(selectedApiName: String?, callback: (String) -> Unit) {
-            val validAPIs = filterProviderByPreferredMedia().toMutableList()
+            val validAPIs = filterProviderByPreferredMedia()
+                .filterNot { it.name in menuOnlyProviders }
+                .toMutableList()
 
             validAPIs.add(0, randomApi)
             validAPIs.add(0, noneApi)
@@ -512,6 +517,8 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
     private val homeViewModel: HomeViewModel by activityViewModels()
     private val accountViewModel: AccountViewModel by activityViewModels()
+    private val fixedProviderName: String?
+        get() = arguments?.getString(HS_PROVIDER_ARGUMENT)?.takeIf { it in menuOnlyProviders }
 
     fun addMovies(cards: List<SearchResponse>) {
         val ctx = context ?: run {
@@ -636,16 +643,26 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             handleTvBackPress(this)
         }
         binding.apply {
+            val providerClickListener = fixedProviderName?.let { providerName ->
+                View.OnClickListener {
+                    homeViewModel.loadAndCancel(providerName, forceReload = true, fromUI = false)
+                    showToast(R.string.action_reload, Toast.LENGTH_SHORT)
+                }
+            } ?: apiChangeClickListener
             //homeChangeApiLoading.setOnClickListener(apiChangeClickListener)
             //homeChangeApiLoading.setOnClickListener(apiChangeClickListener)
-            homeApiFab.setOnClickListener(apiChangeClickListener)
+            homeApiFab.setOnClickListener(providerClickListener)
             homeApiFab.setOnLongClickListener {
                 if (currentApiName == noneApi.name) return@setOnLongClickListener false
-                homeViewModel.loadAndCancel(currentApiName, forceReload = true, fromUI = true)
+                homeViewModel.loadAndCancel(
+                    fixedProviderName ?: currentApiName,
+                    forceReload = true,
+                    fromUI = fixedProviderName == null
+                )
                 showToast(R.string.action_reload, Toast.LENGTH_SHORT)
                 true
             }
-            homeChangeApi.setOnClickListener(apiChangeClickListener)
+            homeChangeApi.setOnClickListener(providerClickListener)
             homeSwitchAccount.setOnClickListener {
                 activity?.showAccountSelectLinear()
             }
@@ -660,9 +677,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
             homePreviewReloadProvider.setOnClickListener {
                 homeViewModel.loadAndCancel(
-                    homeViewModel.apiName.value ?: noneApi.name,
+                    fixedProviderName ?: homeViewModel.apiName.value ?: noneApi.name,
                     forceReload = true,
-                    fromUI = true
+                    fromUI = fixedProviderName == null
                 )
                 showToast(R.string.action_reload, Toast.LENGTH_SHORT)
                 true
@@ -782,7 +799,13 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
                     is Resource.Failure -> {
                         homeLoadingShimmer.stopShimmer()
-                        homeReloadConnectionerror.setOnClickListener(apiChangeClickListener)
+                        homeReloadConnectionerror.setOnClickListener(
+                            fixedProviderName?.let { providerName ->
+                                View.OnClickListener {
+                                    homeViewModel.loadAndCancel(providerName, true, false)
+                                }
+                            } ?: apiChangeClickListener
+                        )
                         homeReloadConnectionOpenInBrowser.setOnClickListener { view ->
                             val validAPIs = apis//.filter { api -> api.hasMainPage }
 
@@ -871,7 +894,14 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
 
         homeViewModel.reloadStored()
-        homeViewModel.loadAndCancel(DataStoreHelper.currentHomePage, false)
+        fixedProviderName?.let { providerName ->
+            homeViewModel.loadAndCancel(providerName, forceReload = true, fromUI = false)
+        } ?: run {
+            val storedProvider = DataStoreHelper.currentHomePage
+            val provider = if (storedProvider in menuOnlyProviders) noneApi.name else storedProvider
+            if (provider != storedProvider) DataStoreHelper.currentHomePage = provider
+            homeViewModel.loadAndCancel(provider, false)
+        }
         //loadHomePage(false)
 
         // nice profile pic on homepage
@@ -926,7 +956,12 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             currentFocus.id == R.id.home_change_api ||
             currentFocus.id == R.id.home_preview_reload_provider ||
             currentFocus.id == R.id.home_preview_search_button -> {
-                activity?.findViewById<View>(R.id.navigation_home)?.requestFocus()
+                val menuId = when (fixedProviderName) {
+                    "YANHH3D" -> R.id.navigation_yanhh3d
+                    "KKPHIM" -> R.id.navigation_kkphim
+                    else -> R.id.navigation_home
+                }
+                activity?.findViewById<View>(menuId)?.requestFocus()
             }
             // Case 3: Any other location -> Use default back behavior
             else -> helper.runDefault()

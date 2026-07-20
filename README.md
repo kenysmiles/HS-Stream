@@ -4,7 +4,7 @@ HS Stream là ứng dụng Android TV/mobile dựa trên CloudStream, giữ hai 
 
 ## Phiên bản
 
-- HS Stream `2.0.0` (`versionCode 7`).
+- HS Stream `2.0.1` (`versionCode 8`).
 - Nền CloudStream `v4.8.0`, commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 - Package Android: `com.hsplayer.app`.
 

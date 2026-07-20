@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
+import java.net.URI
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -107,6 +108,9 @@ object RepositoryManager {
     }
     private val GH_REGEX =
         Regex("^https://raw.githubusercontent.com/([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)/(.*)$")
+    private const val MAX_REDIRECTS = 8
+    private val repositorySchemeRegex =
+        Regex("^(?:hsstreamrepo|cloudstreamrepo)://|^https://(?:hs|cs)\\.repo/\\??", RegexOption.IGNORE_CASE)
 
 
     /** Returns a SHA-256 string of the file content.
@@ -134,15 +138,32 @@ object RepositoryManager {
         return "https://cdn.jsdelivr.net/gh/$user/$repo@$rest"
     }
 
+    private fun resolveUrl(baseUrl: String, targetUrl: String): String =
+        runCatching { URI(baseUrl).resolve(targetUrl).toString() }.getOrDefault(targetUrl)
+
+    private suspend fun resolveRedirects(url: String): String? = safeAsync {
+        var current = url
+        repeat(MAX_REDIRECTS) {
+            val response = app.get(convertRawGitUrl(current), allowRedirects = false)
+            val code = response.okhttpResponse.code
+            val location = response.headers["Location"]
+            if (code in 300..399 && !location.isNullOrBlank()) {
+                current = resolveUrl(current, location)
+                return@repeat
+            }
+            if (code in 200..299) return@safeAsync current
+            return@safeAsync null
+        }
+        null
+    }
+
     suspend fun parseRepoUrl(url: String): String? {
         val fixedUrl = url.trim()
-        return if (fixedUrl.contains("^https?://".toRegex())) {
+        val candidate = if (fixedUrl.matches("^https?://.+".toRegex(RegexOption.IGNORE_CASE))) {
             fixedUrl
-        } else if (fixedUrl.contains("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex())) {
-            fixedUrl.replace("^(cloudstreamrepo://)|(https://cs\\.repo/\\??)".toRegex(), "").let {
-                return@let if (!it.contains("^https?://".toRegex()))
-                    "https://${it}"
-                else fixedUrl
+        } else if (repositorySchemeRegex.containsMatchIn(fixedUrl)) {
+            repositorySchemeRegex.replace(fixedUrl, "").let {
+                if (it.matches("^https?://.+".toRegex(RegexOption.IGNORE_CASE))) it else "https://$it"
             }
         } else if (fixedUrl.matches("^[a-zA-Z0-9!_-]+$".toRegex())) {
             safeAsync {
@@ -153,21 +174,29 @@ object RepositoryManager {
                 return@safeAsync url
             }
         } else null
+        return candidate?.let { resolveRedirects(it) }
     }
 
     suspend fun parseRepository(url: String): Repository? {
         return safeAsync {
+            val resolvedUrl = resolveRedirects(url) ?: return@safeAsync null
             // Take manifestVersion and such into account later
-            app.get(convertRawGitUrl(url), cacheTime = 5, cacheUnit = TimeUnit.MINUTES)
+            app.get(convertRawGitUrl(resolvedUrl), cacheTime = 5, cacheUnit = TimeUnit.MINUTES)
                 .parsedSafe<Repository>()
         }
     }
 
-    private suspend fun parsePlugins(pluginUrls: String): List<SitePlugin> {
+    private suspend fun parsePlugins(pluginUrls: String, repositoryUrl: String): List<SitePlugin> {
         // Take manifestVersion and such into account later
         return try {
-            app.get(convertRawGitUrl(pluginUrls), cacheTime = 5, cacheUnit = TimeUnit.MINUTES)
-                .parsed<Array<SitePlugin>>().toList()
+            val resolvedListUrl = resolveUrl(repositoryUrl, pluginUrls)
+            app.get(convertRawGitUrl(resolvedListUrl), cacheTime = 5, cacheUnit = TimeUnit.MINUTES)
+                .parsed<Array<SitePlugin>>().map { plugin ->
+                    plugin.copy(
+                        url = resolveUrl(resolvedListUrl, plugin.url),
+                        iconUrl = plugin.iconUrl?.let { resolveUrl(resolvedListUrl, it) }
+                    )
+                }
         } catch (t: Throwable) {
             logError(t)
             emptyList()
@@ -178,9 +207,10 @@ object RepositoryManager {
      * Gets all plugins from repositories and pairs them with the repository url
      */
     suspend fun getRepoPlugins(repositoryData: RepositoryData): List<PluginWrapper>? {
-        val repo = parseRepository(repositoryData.url) ?: return null
+        val resolvedRepositoryUrl = resolveRedirects(repositoryData.url) ?: return null
+        val repo = parseRepository(resolvedRepositoryUrl) ?: return null
         val list = repo.pluginLists.amap { url ->
-            parsePlugins(url).map {
+            parsePlugins(url, resolvedRepositoryUrl).map {
                 PluginWrapper(repo, repositoryData, it)
             }
         }.flatten()
@@ -201,7 +231,18 @@ object RepositoryManager {
             // Prevent corrupting the plugin file if the operation fails
             val tempFile = File.createTempFile(file.name, ".tmp", context.cacheDir)
 
-            val body = app.get(convertRawGitUrl(pluginUrl)).okhttpResponse.body
+            val response = app.get(
+                convertRawGitUrl(pluginUrl),
+                headers = mapOf(
+                    "Accept" to "application/octet-stream, application/zip, */*",
+                    "User-Agent" to "HSStream/${com.lagradost.cloudstream3.BuildConfig.VERSION_NAME}"
+                ),
+                allowRedirects = true
+            )
+            check(response.okhttpResponse.isSuccessful) {
+                "Extension download failed with HTTP ${response.okhttpResponse.code}"
+            }
+            val body = response.okhttpResponse.body
 
             body.byteStream().use { body ->
                 tempFile.outputStream().use { fileSteam ->
@@ -217,11 +258,16 @@ object RepositoryManager {
                 )
             }
 
-            if (expectedFileHash != null) {
+            if (!expectedFileHash.isNullOrBlank()) {
                 val downloadHash = sha256(tempFile)
-                if (expectedFileHash != downloadHash) {
+                val normalizedExpectedHash = if (expectedFileHash.startsWith("sha256-", true)) {
+                    "sha256-${expectedFileHash.substringAfter('-').lowercase()}"
+                } else {
+                    "sha256-${expectedFileHash.lowercase()}"
+                }
+                if (normalizedExpectedHash != downloadHash) {
                     tempFile.delete()
-                    throw IllegalStateException("Extension hash mismatch when validating '${file.name}'! Expected: '$expectedFileHash', got: '$downloadHash'.")
+                    throw IllegalStateException("Extension hash mismatch when validating '${file.name}'! Expected: '$normalizedExpectedHash', got: '$downloadHash'.")
                 }
             }
 
@@ -246,7 +292,19 @@ object RepositoryManager {
     }
 
     fun getRepositories(): Array<RepositoryData> {
-        return getKey(REPOSITORIES_KEY) ?: defaultRepositories
+        val stored = getKey<Array<RepositoryData>>(REPOSITORIES_KEY).orEmpty()
+        val migrated = stored.map { repository ->
+            if (repository.url.equals("https://bom.so/adaden", ignoreCase = true)) {
+                repository.copy(url = VIETNAMESE_MOVIE_REPOSITORY_URL)
+            } else repository
+        }
+        val repositories = (defaultRepositories + migrated)
+            .distinctBy { it.url.trimEnd('/').lowercase() }
+            .toTypedArray()
+        // Some .cs3 plugins verify that their repository is actually installed by
+        // reading REPOSITORIES_KEY directly, so bundled repositories must be persisted.
+        setKey(REPOSITORIES_KEY, repositories)
+        return repositories
     }
 
     // Don't want to read before we write in another thread

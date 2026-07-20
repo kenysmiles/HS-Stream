@@ -66,7 +66,7 @@ class KKPhimProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = if (request.data == "new") {
-            "$mainUrl/danh-sach/phim-moi-cap-nhat?page=$page"
+            "$mainUrl/v1/api/danh-sach?page=$page&limit=24"
         } else {
             "$mainUrl/v1/api/danh-sach/${request.data}?page=$page&limit=24"
         }
@@ -101,10 +101,17 @@ class KKPhimProvider : MainAPI() {
 
     override suspend fun load(url: String) = run {
         val slug = java.net.URLDecoder.decode(url.substringAfterLast('/'), Charsets.UTF_8.name())
-        val root = json("$mainUrl/phim/${encode(slug)}")
-        val movie = root.optJSONObject("movie") ?: root.optJSONObject("item") ?: return@run null
+        val root = json("$mainUrl/v1/api/phim/${encode(slug)}")
+        val responseData = dataObject(root)
+        val movie = responseData.optJSONObject("item")
+            ?: root.optJSONObject("movie")
+            ?: root.optJSONObject("item")
+            ?: return@run null
         val mediaId = movie.text("_id") ?: slug
-        val servers = root.optJSONArray("episodes") ?: JSONArray()
+        val servers = movie.optJSONArray("episodes")
+            ?: responseData.optJSONArray("episodes")
+            ?: root.optJSONArray("episodes")
+            ?: JSONArray()
         val seasonNames = mutableListOf<SeasonData>()
         val episodes = servers.objects().flatMapIndexed { serverIndex, server ->
             val season = serverIndex + 1
@@ -166,6 +173,8 @@ class KKPhimProvider : MainAPI() {
         if (direct.isNotBlank()) {
             callback(newExtractorLink(name, serverName, direct, inferType(direct)) {
                 quality = if (BuildConfig.Q10_LITE) 720 else 1080
+                referer = "https://www.kkphim.com/"
+                headers = mapOf("User-Agent" to "Mozilla/5.0 (Android; HS Stream)")
             })
             return true
         }

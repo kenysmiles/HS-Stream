@@ -504,6 +504,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
         val isNavVisible = listOf(
             R.id.navigation_home,
+            R.id.navigation_yanhh3d,
+            R.id.navigation_kkphim,
             R.id.navigation_search,
             R.id.navigation_library,
             R.id.navigation_downloads,
@@ -767,6 +769,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             // when first loading up the app
 
             // R.id.navigation_home -> R.id.home_preview_change_api
+            R.id.navigation_yanhh3d,
+            R.id.navigation_kkphim -> R.id.home_change_api
             R.id.navigation_search -> R.id.main_search
             R.id.navigation_library -> R.id.main_search
             R.id.navigation_downloads -> R.id.download_appbar
@@ -780,6 +784,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 for (focusView in arrayOf(
                     R.id.navigation_downloads,
                     R.id.navigation_home,
+                    R.id.navigation_yanhh3d,
+                    R.id.navigation_kkphim,
                     R.id.navigation_search,
                     R.id.navigation_library,
                     R.id.navigation_settings,
@@ -1764,6 +1770,8 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 R.id.nav_footer_profile_card
             for (id in arrayOf(
                 R.id.navigation_home,
+                R.id.navigation_yanhh3d,
+                R.id.navigation_kkphim,
                 R.id.navigation_search,
                 R.id.navigation_library,
                 R.id.navigation_downloads,

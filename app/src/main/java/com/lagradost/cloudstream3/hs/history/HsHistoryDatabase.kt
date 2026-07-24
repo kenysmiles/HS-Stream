@@ -22,6 +22,9 @@ interface HsWatchHistoryDao {
     @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId ORDER BY watchedAt DESC")
     suspend fun all(ownerId: String): List<HsWatchHistory>
 
+    @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId ORDER BY watchedAt ASC")
+    suspend fun allAsc(ownerId: String): List<HsWatchHistory>
+
     @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId AND stableKey = :key LIMIT 1")
     suspend fun find(ownerId: String, key: String): HsWatchHistory?
 
@@ -30,6 +33,9 @@ interface HsWatchHistoryDao {
 
     @Query("UPDATE hs_watch_history SET dirty = 0 WHERE ownerId = :ownerId AND stableKey = :key AND watchedAt = :watchedAt")
     suspend fun markSynced(ownerId: String, key: String, watchedAt: Long)
+
+    @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId AND stableKey LIKE '%|%|%|%'")
+    suspend fun deleteOld4PartKeys(ownerId: String)
 }
 
 @Database(entities = [HsWatchHistory::class], version = 2, exportSchema = true)

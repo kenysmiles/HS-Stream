@@ -527,6 +527,11 @@ object DataStoreHelper {
         updateTime: Long? = null,
     ) {
         if (parentId == null) return
+        val newTime = updateTime ?: System.currentTimeMillis()
+        val current = getLastWatched(parentId)
+        if (current != null && current.updateTime > newTime) {
+            return
+        }
         setKey(
             "$currentAccount/$RESULT_RESUME_WATCHING",
             parentId.toString(),
@@ -535,7 +540,7 @@ object DataStoreHelper {
                 episodeId,
                 episode,
                 season,
-                updateTime ?: System.currentTimeMillis(),
+                newTime,
                 isFromDownload
             )
         )

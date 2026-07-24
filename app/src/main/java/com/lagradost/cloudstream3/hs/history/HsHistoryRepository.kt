@@ -200,20 +200,21 @@ object HsHistoryRepository {
             preferences.edit().putBoolean(IMPORTED_DEFAULT_PREFIX + newOwner, true).apply()
         }
         preferences.edit().putString(ACTIVE_OWNER, newOwner).apply()
+        dao.deleteOld4PartKeys(newOwner)
         rebuildResumeCache(newOwner)
     }
 
     private suspend fun rebuildResumeCache(ownerId: String) {
         DataStoreHelper.deleteAllResumeStateIds()
-        dao.all(ownerId)
+        dao.allAsc(ownerId)
             .asSequence()
             .filter { !it.isCompleted && it.positionMs > 0L && it.durationMs >= 30_000L }
-            .forEach { restoreResumeItem(it, it.legacyEpisodeId, it.durationMs) }
+            .forEach { restoreResumeItem(it, it.legacyEpisodeId ?: it.episodeId.toIntOrNull(), it.durationMs) }
         MainActivity.bookmarksUpdatedEvent(true)
     }
 
     private fun restoreResumeItem(item: HsWatchHistory, episodeId: Int?, durationMs: Long) {
-        val resolvedEpisodeId = episodeId ?: return
+        val resolvedEpisodeId = episodeId ?: item.episodeId.toIntOrNull() ?: return
         val safeDuration = durationMs.takeIf { it >= 30_000L } ?: return
         DataStoreHelper.setViewPos(
             resolvedEpisodeId,
@@ -269,7 +270,7 @@ object HsHistoryRepository {
                         val legacyChannelId = doc.getString("legacyChannelId") ?: doc.get("channelId")?.toString()
                         val dub = doc.getString("dubStatus") ?: "none"
                         val stableKey = if (provider == "legacy") "legacy|${doc.id}" else
-                            listOf(provider, media, episode, dub).joinToString("|")
+                            listOf(provider, media, dub).joinToString("|")
                         val watchedAt = (doc.get("watchedAt") as? Number)?.toLong() ?: 0L
                         val positionMs = ((doc.get("positionMs") ?: doc.get("positionSeconds")) as? Number)
                             ?.toLong()?.let { if (doc.contains("positionMs")) it else it * 1000L } ?: 0L
@@ -363,13 +364,21 @@ object HsHistoryRepository {
     )
 
     private fun JSONObject.toHistory(ownerId: String): HsWatchHistory? {
-        val stableKey = optString("stable_key").takeIf(String::isNotBlank) ?: return null
+        val rawKey = optString("stable_key").takeIf(String::isNotBlank) ?: return null
+        val providerId = optString("provider_id")
+        val mediaId = optString("media_id")
+        val dubStatus = optString("dub_status", "none")
+        val stableKey = if (providerId.isNotBlank() && mediaId.isNotBlank() && !rawKey.startsWith("legacy|")) {
+            listOf(providerId, mediaId, dubStatus).joinToString("|")
+        } else {
+            rawKey
+        }
         return HsWatchHistory(
             ownerId = ownerId,
             stableKey = stableKey,
             schemaVersion = optInt("schema_version", 2),
-            providerId = optString("provider_id"),
-            mediaId = optString("media_id"),
+            providerId = providerId,
+            mediaId = mediaId,
             episodeId = optString("episode_id"),
             legacyChannelId = optNullableString("legacy_channel_id"),
             dubStatus = optString("dub_status", "none"),
@@ -434,7 +443,7 @@ object HsHistoryRepository {
         val episodeId = payload?.optString("episodeId")?.takeIf(String::isNotBlank) ?: meta.id.toString()
         val dubStatus = payload?.optString("dubStatus")?.takeIf(String::isNotBlank) ?: "none"
         return EpisodeIdentity(
-            stableKey = listOf(providerId, mediaId, episodeId, dubStatus).joinToString("|"),
+            stableKey = listOf(providerId, mediaId, dubStatus).joinToString("|"),
             providerId = providerId,
             mediaId = mediaId,
             episodeId = episodeId,

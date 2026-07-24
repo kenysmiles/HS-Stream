@@ -31,6 +31,15 @@ import java.io.File
  * */
 typealias PluginViewDataUpdate = Pair<Boolean, List<PluginViewData>>
 
+internal object PluginCatalogPolicy {
+    @Suppress("UNUSED_PARAMETER")
+    fun shouldDisplay(
+        internalName: String,
+        tvTypes: List<String>?,
+        isAdultAllowed: Boolean,
+    ): Boolean = tvTypes?.contains(TvType.NSFW.name) != true || isAdultAllowed
+}
+
 class PluginsViewModel : ViewModel() {
 
     /** plugins is an unaltered list of plugins */
@@ -145,7 +154,11 @@ class PluginsViewModel : ViewModel() {
                         )
                         viewModel?.updatePluginListPrivate(activity, listOf(repository))
                     } else if (list.isNotEmpty()) {
-                        showToast(R.string.download_failed, Toast.LENGTH_SHORT)
+                        showToast(
+                            PluginManager.lastInstallFailure?.userMessage
+                                ?: activity.getString(R.string.download_failed),
+                            Toast.LENGTH_LONG,
+                        )
                     }
                 }
             }
@@ -192,7 +205,11 @@ class PluginsViewModel : ViewModel() {
             if (success)
                 showToast(message, Toast.LENGTH_SHORT)
             else
-                showToast(R.string.error, Toast.LENGTH_SHORT)
+                showToast(
+                    PluginManager.lastInstallFailure?.userMessage
+                        ?: activity.getString(R.string.error),
+                    Toast.LENGTH_LONG,
+                )
         }
 
         if (success)
@@ -211,12 +228,12 @@ class PluginsViewModel : ViewModel() {
             getPlugins(repositoryUrl)
         }
 
-        val builtInDuplicates = setOf("YanHH3DProvider", "KKPhimProvider")
         val list = plugins.filter {
-            // The two providers are built in. Their .cs3 files can still be imported
-            // manually, but are not suggested twice in the bundled repository.
-            it.plugin.internalName !in builtInDuplicates &&
-                (it.plugin.tvTypes?.contains(TvType.NSFW.name) != true || isAdult)
+            PluginCatalogPolicy.shouldDisplay(
+                it.plugin.internalName,
+                it.plugin.tvTypes,
+                isAdult,
+            )
         }.map { plugin ->
             PluginViewData(plugin, isDownloaded(context, plugin.plugin.internalName, plugin.repositoryData.url))
         }

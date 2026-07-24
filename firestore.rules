@@ -24,7 +24,8 @@ service cloud.firestore {
     }
 
     match /pairing_codes/{code} {
-      // A TV may only create a pending code for its own anonymous UID.
+      // A TV may only create a pending code for its own authenticated device UID.
+      // The device UID can come from Anonymous Auth or the app-owned Email fallback.
       allow create: if signedIn()
         && request.resource.data.deviceUid == request.auth.uid
         && request.resource.data.status == 'pending'

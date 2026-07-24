@@ -1,0 +1,11 @@
+{
+    "schema_version": 2,
+    "commit": "83e2c0ebb73def574095af867c4234d0fb741f83",
+    "indexed_at": "2026-07-24T14:14:07Z",
+    "project": "C-laragon-www-HS-Stream",
+    "nodes": 11064,
+    "edges": 56122,
+    "original_size": 35586048,
+    "compressed_size": 6249492,
+    "compression_level": 3
+}

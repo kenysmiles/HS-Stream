@@ -1,12 +1,15 @@
 package com.lagradost.cloudstream3.hs.history
 
 import androidx.room.Entity
-import androidx.room.PrimaryKey
 
-@Entity(tableName = "hs_watch_history")
+@Entity(
+    tableName = "hs_watch_history",
+    primaryKeys = ["ownerId", "stableKey"],
+)
 data class HsWatchHistory(
-    @PrimaryKey val stableKey: String,
-    val schemaVersion: Int = 2,
+    val ownerId: String,
+    val stableKey: String,
+    val schemaVersion: Int = 3,
     val providerId: String,
     val mediaId: String,
     val episodeId: String,
@@ -18,6 +21,8 @@ data class HsWatchHistory(
     val legacyEpisodeId: Int?,
     val title: String,
     val poster: String?,
+    val mediaUrl: String?,
+    val tvType: String,
     val streamUrl: String?,
     val positionMs: Long,
     val durationMs: Long,

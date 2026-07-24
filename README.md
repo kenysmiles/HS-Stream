@@ -28,7 +28,7 @@ Q10 Lite dùng giải mã phần cứng, mặc định 720p, cache video 64 MB v
 
 Ứng dụng dùng Firebase Auth/Firestore của dự án HS Stream cho đăng nhập, ghép thiết bị TV, lịch sử, cài đặt bỏ qua và metadata cập nhật. Quy tắc mẫu nằm tại `firestore.rules`; hãy kiểm tra kỹ trước khi triển khai.
 
-YANHH3D dùng Supabase REST với anon/publishable key qua `HS_SUPABASE_URL` và `HS_SUPABASE_ANON_KEY`. Không đưa service-role key vào APK.
+YANHH3D đọc trực tiếp website công khai nên bản build không cần khóa Supabase.
 
 ## Bản quyền
 

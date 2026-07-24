@@ -38,11 +38,15 @@
     <string name="hs_refresh_report">Làm mới</string>
     <string name="hs_share_report">Xuất báo cáo</string>
     <string name="hs_skip_ad">Bỏ qua quảng cáo</string>
+    <string name="hs_skip_intro">Bỏ qua giới thiệu</string>
     <string name="hs_skip_settings_title">Cài đặt bỏ qua</string>
     <string name="hs_skip_intro_start">Bắt đầu giới thiệu (giây)</string>
     <string name="hs_skip_intro_end">Kết thúc giới thiệu (giây)</string>
     <string name="hs_skip_ad_duration">Thời lượng quảng cáo (giây)</string>
     <string name="hs_auto_skip_intro">Tự động bỏ qua giới thiệu</string>
+    <string name="hs_skip_invalid_range">Thời gian đến phải lớn hơn hoặc bằng thời gian từ</string>
+    <string name="hs_skip_saved">Đã lưu cài đặt bỏ qua</string>
+    <string name="hs_skip_sync_failed">Đã lưu trên máy, chưa thể đồng bộ tài khoản</string>
     <string name="hs_source_code">Mã nguồn HS Stream</string>
     <string name="hs_upstream_source">Nền tảng mã nguồn gốc</string>
     <string name="hs_extension_warning_title">Cảnh báo extension .cs3</string>

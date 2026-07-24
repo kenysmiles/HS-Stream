@@ -25,6 +25,8 @@ import com.lagradost.cloudstream3.MainActivity.Companion.afterPluginsLoadedEvent
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.databinding.FragmentResultTvBinding
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.mvvm.observeNullable
@@ -860,9 +862,34 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
         observeNullable(viewModel.page) { data ->
             if (data == null) return@observeNullable
             binding.apply {
+                val skipMediaId = HsSkipSettingsRepository.mediaId(
+                    storedData.apiName,
+                    storedData.url,
+                )
+                val showSkipSettings = data is Resource.Success && skipMediaId != null
+                resultSkipIntroButton.isVisible = showSkipSettings
+                resultSkipAdButton.isVisible = showSkipSettings
                 when (data) {
                     is Resource.Success -> {
                         val d = data.value
+                        resultSkipIntroButton.setOnClickListener {
+                            skipMediaId?.let { mediaId ->
+                                HsSkipSettingsDialogs.showIntro(
+                                    root.context,
+                                    mediaId,
+                                    d.title,
+                                )
+                            }
+                        }
+                        resultSkipAdButton.setOnClickListener {
+                            skipMediaId?.let { mediaId ->
+                                HsSkipSettingsDialogs.showAd(
+                                    root.context,
+                                    mediaId,
+                                    d.title,
+                                )
+                            }
+                        }
                         resultVpn.setText(d.vpnText)
                         resultInfo.setText(d.metaText)
                         resultNoEpisodes.setText(d.noEpisodesFoundText)

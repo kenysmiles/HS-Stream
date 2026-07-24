@@ -874,6 +874,34 @@
                                     android:textSize="17sp"
                                     android:textStyle="normal"
                                     tools:text="8 Episodes" />
+
+                                <androidx.appcompat.widget.AppCompatImageButton
+                                    android:id="@+id/result_skip_intro_button"
+                                    android:layout_width="40dp"
+                                    android:layout_height="40dp"
+                                    android:layout_gravity="center_vertical"
+                                    android:layout_marginStart="6dp"
+                                    android:background="?selectableItemBackgroundBorderless"
+                                    android:contentDescription="@string/hs_skip_intro"
+                                    android:padding="8dp"
+                                    android:src="@drawable/ic_baseline_skip_next_24"
+                                    android:visibility="gone"
+                                    app:tint="?attr/textColor"
+                                    tools:visibility="visible" />
+
+                                <androidx.appcompat.widget.AppCompatImageButton
+                                    android:id="@+id/result_skip_ad_button"
+                                    android:layout_width="40dp"
+                                    android:layout_height="40dp"
+                                    android:layout_gravity="center_vertical"
+                                    android:layout_marginStart="4dp"
+                                    android:background="?selectableItemBackgroundBorderless"
+                                    android:contentDescription="@string/hs_skip_ad"
+                                    android:padding="8dp"
+                                    android:src="@drawable/ic_baseline_fast_forward_24"
+                                    android:visibility="gone"
+                                    app:tint="?attr/textColor"
+                                    tools:visibility="visible" />
                             </com.lagradost.cloudstream3.widget.FlowLayout>
 
 

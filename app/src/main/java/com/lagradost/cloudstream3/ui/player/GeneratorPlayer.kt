@@ -10,6 +10,7 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.Spanned
 import android.util.Log
 import android.view.LayoutInflater
@@ -17,8 +18,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.ArrayAdapter
-import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -71,7 +70,9 @@ import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.cloudstream3.isLiveStream
 import com.lagradost.cloudstream3.isMovieType
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
+import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviderIdentity
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettings
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.logError
@@ -189,6 +190,8 @@ class GeneratorPlayer : FullScreenPlayer() {
     private var hsSkipMediaId: String? = null
     private var hsSkipLoadRequested = false
     private var hsAutoSkippedEpisodeKey: String? = null
+    private var hsAutoSkipPendingEpisodeKey: String? = null
+    private var hsAutoSkipLastSeekAt = 0L
     private var hsHistoryResumeRequestedKey: String? = null
     private var hsHistoryResumeResolvedKey: String? = null
     private var hsPendingPlaybackPosition: Long? = null
@@ -536,6 +539,8 @@ class GeneratorPlayer : FullScreenPlayer() {
             hsSkipMediaId = null
             hsSkipLoadRequested = false
             hsAutoSkippedEpisodeKey = null
+            hsAutoSkipPendingEpisodeKey = null
+            hsAutoSkipLastSeekAt = 0L
             hsHistoryResumeRequestedKey = null
             hsHistoryResumeResolvedKey = null
         }
@@ -1714,57 +1719,57 @@ class GeneratorPlayer : FullScreenPlayer() {
         }
     }
 
+    override fun onHiddenDpadDown(): Boolean {
+        val seconds = hsSkipSettings?.skipAdDurationSeconds?.takeIf { it > 0 } ?: return false
+        player.seekTime(seconds * 1000L)
+        return true
+    }
+
     override fun showCustomSkipSettings(): Boolean {
         val ctx = context ?: return false
         val meta = currentMeta as? ResultEpisode ?: return false
         val mediaId = HsSkipSettingsRepository.mediaId(meta)
-        val current = hsSkipSettings ?: HsSkipSettings(
-            movieId = mediaId,
-            movieName = meta.headerName.ifBlank { meta.name.orEmpty() },
-        )
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).toInt()
-        fun numberField(hintRes: Int, value: Int) = EditText(ctx).apply {
-            hint = getString(hintRes)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            setText(value.toString())
-            isFocusable = true
+        HsSkipSettingsDialogs.showChooser(
+            ctx,
+            mediaId,
+            meta.headerName.ifBlank { meta.name.orEmpty() },
+        ) { saved ->
+            hsSkipSettings = saved
+            hsAutoSkippedEpisodeKey = null
+            hsAutoSkipPendingEpisodeKey = null
+            hsAutoSkipLastSeekAt = 0L
+            applyHsAutoIntroSkip(meta, mediaId, saved, player.getPosition())
         }
-        val introStart = numberField(R.string.hs_skip_intro_start, current.skipIntroStartSeconds)
-        val introEnd = numberField(R.string.hs_skip_intro_end, current.skipIntroDurationSeconds)
-        val adDuration = numberField(R.string.hs_skip_ad_duration, current.skipAdDurationSeconds)
-        val autoSkip = CheckBox(ctx).apply {
-            text = getString(R.string.hs_auto_skip_intro)
-            isChecked = current.autoSkipIntroEnabled
-            isFocusable = true
-        }
-        val content = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(8), dp(24), 0)
-            addView(introStart)
-            addView(introEnd)
-            addView(adDuration)
-            addView(autoSkip)
-        }
-        AlertDialog.Builder(ctx)
-            .setTitle(R.string.hs_skip_settings_title)
-            .setView(content)
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.ok) { _, _ ->
-                val saved = HsSkipSettings(
-                    movieId = mediaId,
-                    movieName = current.movieName,
-                    skipIntroStartSeconds = introStart.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                    skipIntroDurationSeconds = introEnd.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                    skipAdDurationSeconds = adDuration.text.toString().toIntOrNull()?.coerceAtLeast(0) ?: 0,
-                    autoSkipIntroEnabled = autoSkip.isChecked,
-                )
-                hsSkipSettings = saved
-                hsAutoSkippedEpisodeKey = null
-                HsSkipSettingsRepository.save(saved)
-            }
-            .show()
         return true
+    }
+
+    private fun applyHsAutoIntroSkip(
+        meta: ResultEpisode,
+        mediaId: String,
+        settings: HsSkipSettings,
+        positionMs: Long?,
+    ) {
+        if (!settings.autoSkipIntroEnabled || !settings.hasIntro || positionMs == null) return
+        val episodeKey = "$mediaId|${meta.id}"
+        if (hsAutoSkippedEpisodeKey == episodeKey) return
+        val startMs = settings.skipIntroStartSeconds * 1000L
+        val targetMs = settings.skipIntroDurationSeconds * 1000L
+        if (targetMs <= startMs) return
+
+        if (hsAutoSkipPendingEpisodeKey == episodeKey && positionMs >= targetMs - 500L) {
+            hsAutoSkippedEpisodeKey = episodeKey
+            hsAutoSkipPendingEpisodeKey = null
+            return
+        }
+        if (positionMs !in startMs until targetMs) return
+
+        // A seek issued before ExoPlayer is ready can be ignored. Keep retrying, at a bounded
+        // interval, until a later position callback confirms that the target was reached.
+        hsAutoSkipPendingEpisodeKey = episodeKey
+        val now = SystemClock.elapsedRealtime()
+        if (now - hsAutoSkipLastSeekAt < 650L) return
+        hsAutoSkipLastSeekAt = now
+        player.seekTo(targetMs)
     }
 
     override fun playerPositionChanged(position: Long, duration: Long) {
@@ -1775,7 +1780,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         if ((currentMeta as? ResultEpisode)?.tvType == TvType.NSFW) return
 
         if (duration <= 0L) return // idk how you achieved this, but div by zero crash
-        val hsMeta = currentMeta as? ResultEpisode
+        val resultMeta = currentMeta as? ResultEpisode
+        val hsMeta = resultMeta?.takeIf(HsHistoryRepository::handles)
         if (hsMeta != null) {
             val historyKey = HsHistoryRepository.identityKey(hsMeta)
             if (hsHistoryResumeRequestedKey != historyKey) {
@@ -1791,34 +1797,45 @@ class GeneratorPlayer : FullScreenPlayer() {
                     }
                 }
             }
-            val mediaId = HsSkipSettingsRepository.mediaId(hsMeta)
+        } else {
+            hsHistoryResumeRequestedKey = null
+            hsHistoryResumeResolvedKey = null
+        }
+
+        if (resultMeta != null) {
+            val mediaId = HsSkipSettingsRepository.mediaId(resultMeta)
             if (hsSkipMediaId != mediaId) {
                 hsSkipMediaId = mediaId
                 hsSkipSettings = null
                 hsSkipLoadRequested = false
                 hsAutoSkippedEpisodeKey = null
+                hsAutoSkipPendingEpisodeKey = null
+                hsAutoSkipLastSeekAt = 0L
             }
             if (!hsSkipLoadRequested) {
                 hsSkipLoadRequested = true
                 HsSkipSettingsRepository.load(mediaId) { settings ->
                     runOnMainThread {
-                        if (hsSkipMediaId == mediaId) hsSkipSettings = settings
+                        if (hsSkipMediaId == mediaId) {
+                            hsSkipSettings = settings
+                            settings?.let {
+                                applyHsAutoIntroSkip(resultMeta, mediaId, it, player.getPosition())
+                            }
+                        }
                     }
                 }
             }
 
-            hsSkipSettings?.takeIf { hsHistoryResumeResolvedKey == historyKey }?.let { settings ->
-                val currentSecond = position / 1000L
-                val episodeKey = "$mediaId|${hsMeta.id}"
-                if (settings.autoSkipIntroEnabled && settings.hasIntro &&
-                    currentSecond >= settings.skipIntroStartSeconds &&
-                    currentSecond < settings.skipIntroDurationSeconds &&
-                    hsAutoSkippedEpisodeKey != episodeKey
-                ) {
-                    hsAutoSkippedEpisodeKey = episodeKey
-                    player.seekTo(settings.skipIntroDurationSeconds * 1000L)
-                }
+            hsSkipSettings?.let { settings ->
+                applyHsAutoIntroSkip(resultMeta, mediaId, settings, position)
             }
+        } else {
+            hsSkipMediaId = null
+            hsSkipSettings = null
+            hsSkipLoadRequested = false
+            hsAutoSkippedEpisodeKey = null
+            hsAutoSkipPendingEpisodeKey = null
+            hsAutoSkipLastSeekAt = 0L
         }
         if (!hasRequestedStamps) {
             hasRequestedStamps = true
@@ -1843,7 +1860,9 @@ class GeneratorPlayer : FullScreenPlayer() {
             nextMeta
         )
         (currentMeta as? ResultEpisode)?.let { meta ->
-            HsHistoryRepository.record(meta, position, duration)
+            if (HsHistoryRepository.handles(meta)) {
+                HsHistoryRepository.record(meta, position, duration)
+            }
         }
 
         var isOpVisible = false
@@ -1869,7 +1888,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 val insideCustomIntro = custom?.hasIntro == true &&
                     currentSecond >= custom.skipIntroStartSeconds &&
                     currentSecond < custom.skipIntroDurationSeconds
-                val builtInProvider = meta.apiName == "YANHH3D" || meta.apiName == "KKPHIM"
+                val builtInProvider = HsBuiltInProviderIdentity.handlesPayload(meta.data)
                 isOpVisible = insideCustomIntro || custom?.hasAdSkip == true ||
                     (meta.tvType.isAnimeOp() && percentage < SKIP_OP_VIDEO_PERCENTAGE) ||
                     (builtInProvider && percentage < 10)

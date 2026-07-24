@@ -177,12 +177,16 @@ android {
         buildConfigField(
             "String",
             "SUPABASE_URL",
-            "\"" + (System.getenv("HS_SUPABASE_URL") ?: localProperties["supabase.url"] ?: "") + "\""
+            "\"" + (System.getenv("HS_SUPABASE_URL")
+                ?: localProperties["supabase.url"]
+                ?: "https://ktbfpgkxqiabisqtsgbl.supabase.co") + "\""
         )
         buildConfigField(
             "String",
-            "SUPABASE_ANON_KEY",
-            "\"" + (System.getenv("HS_SUPABASE_ANON_KEY") ?: localProperties["supabase.anonKey"] ?: "") + "\""
+            "SUPABASE_PUBLISHABLE_KEY",
+            "\"" + (System.getenv("HS_SUPABASE_PUBLISHABLE_KEY")
+                ?: localProperties["supabase.publishableKey"]
+                ?: "sb_publishable_oTP-3e6Tys0YAqAbpmKt2g_ahFT80w-") + "\""
         )
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

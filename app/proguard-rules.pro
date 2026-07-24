@@ -28,6 +28,35 @@
 -keep public interface com.lagradost.cloudstream3.** { public protected *; }
 -keep public enum com.lagradost.cloudstream3.** { public protected *; }
 
+# External .cs3 plugins are Kotlin/JVM bytecode and link directly against
+# Kotlin file facades (SetsKt, CollectionsKt, StringsKt, BuildersKt, ...).
+# These calls are invisible to R8 because plugins are downloaded after install,
+# so keep the public runtime ABI stable in release builds.
+-keep public class kotlin.** { public protected *; }
+-keep public interface kotlin.** { public protected *; }
+-keep public enum kotlin.** { public protected *; }
+-keep public class kotlinx.coroutines.** { public protected *; }
+-keep public interface kotlinx.coroutines.** { public protected *; }
+-keep public enum kotlinx.coroutines.** { public protected *; }
+-keep public class kotlinx.serialization.** { public protected *; }
+-keep public interface kotlinx.serialization.** { public protected *; }
+-keep public enum kotlinx.serialization.** { public protected *; }
+
+# The repository plugins also compile against these host-provided networking and
+# parsing APIs. Keep their public JVM surface because R8 cannot inspect calls
+# originating in APK-external plugin dex files.
+-keep public class com.lagradost.nicehttp.** { public protected *; }
+-keep public interface com.lagradost.nicehttp.** { public protected *; }
+-keep public class com.fasterxml.jackson.core.type.TypeReference { public protected *; }
+-keep public class com.fasterxml.jackson.databind.ObjectMapper { public protected *; }
+-keep public class com.fasterxml.jackson.databind.json.JsonMapper { public protected *; }
+-keep public class okhttp3.** { public protected *; }
+-keep public interface okhttp3.** { public protected *; }
+-keep public class okio.** { public protected *; }
+-keep public interface okio.** { public protected *; }
+-keep public class org.jsoup.** { public protected *; }
+-keep public interface org.jsoup.** { public protected *; }
+
 # Kotlin serializers and Room/Firebase instantiate these models reflectively.
 -keep class com.lagradost.cloudstream3.hs.history.** { *; }
 -keep class **$$serializer { *; }

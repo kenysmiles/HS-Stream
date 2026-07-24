@@ -49,8 +49,6 @@ import com.lagradost.cloudstream3.plugins.RepositoryManager.PREBUILT_REPOSITORIE
 import com.lagradost.cloudstream3.plugins.RepositoryManager.downloadPluginToFile
 import com.lagradost.cloudstream3.plugins.RepositoryManager.getRepoPlugins
 import com.lagradost.cloudstream3.plugins.RepositoryManager.sha256
-import com.lagradost.cloudstream3.ui.settings.extensions.REPOSITORIES_KEY
-import com.lagradost.cloudstream3.ui.settings.extensions.RepositoryData
 import com.lagradost.cloudstream3.utils.AppContextUtils.getApiProviderLangSettings
 import com.lagradost.cloudstream3.utils.AppUtils.parseJson
 import com.lagradost.cloudstream3.utils.Coroutines.main
@@ -63,10 +61,12 @@ import com.lagradost.cloudstream3.utils.txt
 import dalvik.system.PathClassLoader
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.InputStreamReader
+import java.net.URI
 
 // Different keys for local and not since local can be removed at any time without app knowing, hence the local are getting rebuilt on every app start
 const val PLUGINS_KEY = "PLUGINS_KEY"
@@ -113,6 +113,55 @@ const val PLUGIN_VERSION_NOT_SET = Int.MIN_VALUE
 // This always updates
 const val PLUGIN_VERSION_ALWAYS_UPDATE = -1
 
+enum class PluginInstallStage(val displayName: String) {
+    DOWNLOAD("tải tệp"),
+    MANIFEST("đọc manifest"),
+    CLASS_LOAD("nạp mã plugin"),
+    INITIALIZE("khởi tạo plugin"),
+    REGISTER("đăng ký provider"),
+    SAVE("lưu trạng thái"),
+}
+
+data class PluginInstallFailure(
+    val pluginName: String,
+    val stage: PluginInstallStage,
+    val technicalMessage: String?,
+) {
+    val userMessage: String
+        get() {
+            val detail = technicalMessage
+                ?.lineSequence()
+                ?.firstOrNull()
+                ?.trim()
+                ?.take(160)
+                ?.takeIf(String::isNotBlank)
+            return buildString {
+                append("Không thể cài ")
+                append(pluginName)
+                append(" ở bước ")
+                append(stage.displayName)
+                if (detail != null) append(": ").append(detail)
+            }
+        }
+}
+
+internal object PluginCompatibilityPolicy {
+    private val trustedArtifactPath =
+        Regex("^/tearrs/movie/-/raw/main/[A-Za-z0-9._-]+\\.cs3$", RegexOption.IGNORE_CASE)
+
+    fun useLegacyCloudStreamIdentity(url: String?): Boolean {
+        val uri = runCatching { URI(url ?: return false) }.getOrNull() ?: return false
+        val path = uri.normalize().path ?: return false
+        return uri.scheme.equals("https", true) &&
+            uri.host.equals("gitlab.com", true) &&
+            uri.userInfo == null &&
+            (uri.port == -1 || uri.port == 443) &&
+            uri.query == null &&
+            uri.fragment == null &&
+            trustedArtifactPath.matches(path)
+    }
+}
+
 object PluginManager {
     // Prevent multiple writes at once
     val lock = Mutex()
@@ -121,11 +170,27 @@ object PluginManager {
     private const val QUARANTINED_PLUGINS_KEY = "HS_QUARANTINED_PLUGINS"
     private const val LEGACY_PLUGIN_PACKAGE = "com.lagradost.cloudstream3"
 
+    @Volatile
+    var lastInstallFailure: PluginInstallFailure? = null
+        private set
+
+    private fun recordInstallFailure(
+        pluginName: String,
+        stage: PluginInstallStage,
+        throwable: Throwable? = null,
+        fallbackMessage: String? = null,
+    ) {
+        lastInstallFailure = PluginInstallFailure(
+            pluginName = pluginName,
+            stage = stage,
+            technicalMessage = throwable?.message ?: fallbackMessage,
+        )
+    }
+
     /**
-     * Existing .cs3 extensions are compiled for CloudStream's runtime identity. Some extensions
-     * verify that identity during load and otherwise silently skip registering their providers.
-     * Expose the legacy identity only to extension startup code; the installed application keeps
-     * the com.hsplayer.app package, HS Stream label and its own storage/signing identity.
+     * Some trusted legacy .cs3 extensions verify CloudStream's runtime identity during load and
+     * otherwise silently skip registering their providers. The caller scopes this compatibility
+     * context to the canonical HTTPS artifact path; HS Stream keeps its own storage/signing identity.
      */
     private class LegacyPluginContext(base: Context) : ContextWrapper(base) {
         override fun getPackageName(): String = LEGACY_PLUGIN_PACKAGE
@@ -315,8 +380,7 @@ object PluginManager {
         ___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(activity)
         afterPluginsLoadedEvent.invoke(false)
 
-        val urls = (getKey<Array<RepositoryData>>(REPOSITORIES_KEY)
-            ?: emptyArray()) + PREBUILT_REPOSITORIES
+        val urls = RepositoryManager.getRepositories() + PREBUILT_REPOSITORIES
 
         val onlinePlugins = urls.toList().amap {
             getRepoPlugins(it) ?: emptyList()
@@ -394,8 +458,7 @@ object PluginManager {
         assertNonRecursiveCallstack()
 
         val newDownloadPlugins = mutableListOf<String>()
-        val urls = (getKey<Array<RepositoryData>>(REPOSITORIES_KEY)
-            ?: emptyArray()) + PREBUILT_REPOSITORIES
+        val urls = RepositoryManager.getRepositories() + PREBUILT_REPOSITORIES
         val onlinePlugins = urls.toList().amap {
             getRepoPlugins(it)?.toList() ?: emptyList()
         }.flatten().distinctBy { it.plugin.url }
@@ -510,6 +573,14 @@ object PluginManager {
                 pluginData
             )
         }
+    }
+
+    /** Loads every saved provider at app startup without requiring a network refresh. */
+    suspend fun loadAllSavedPlugins(context: Context) {
+        ___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(context)
+        loadedOnlinePlugins = true
+        afterPluginsLoadedEvent.invoke(false)
+        ___DO_NOT_CALL_FROM_A_PLUGIN_loadAllLocalPlugins(context, forceReload = false)
     }
 
     /**
@@ -635,6 +706,7 @@ object PluginManager {
         currentlyLoading = fileName
         Log.i(TAG, "Loading plugin: $data")
 
+        var stage = PluginInstallStage.MANIFEST
         return try {
             // In case of Android 14+ then
             try {
@@ -652,7 +724,7 @@ object PluginManager {
             loader.getResourceAsStream("manifest.json").use { stream ->
                 if (stream == null) {
                     Log.e(TAG, "Failed to load plugin  $fileName: No manifest found")
-                    return false
+                    throw IllegalStateException("No manifest found in ${file.name}")
                 }
                 InputStreamReader(stream).use { reader ->
                     manifest = parseJson<BasePlugin.Manifest>(reader.readText())
@@ -666,13 +738,15 @@ object PluginManager {
                 Log.d(TAG, "No manifest version for ${data.internalName}")
             }
 
+            stage = PluginInstallStage.CLASS_LOAD
             @Suppress("UNCHECKED_CAST")
             val pluginClass: Class<*> =
                 loader.loadClass(manifest.pluginClassName) as Class<out BasePlugin?>
             val pluginInstance: BasePlugin =
                 pluginClass.getDeclaredConstructor().newInstance() as BasePlugin
 
-            // Sets with the proper version
+            stage = PluginInstallStage.SAVE
+            // The extension checks this persisted entry during its load callback.
             setPluginData(data.copy(version = version))
 
             if (plugins.containsKey(filePath)) {
@@ -705,26 +779,49 @@ object PluginManager {
             synchronized(urlPlugins) {
                 urlPlugins[data.url ?: filePath] = pluginInstance
             }
+            stage = PluginInstallStage.INITIALIZE
             if (pluginInstance is Plugin) {
-                pluginInstance.load(LegacyPluginContext(context))
+                val pluginContext = if (
+                    PluginCompatibilityPolicy.useLegacyCloudStreamIdentity(data.url)
+                ) {
+                    LegacyPluginContext(context)
+                } else {
+                    context
+                }
+                pluginInstance.load(pluginContext)
             } else {
                 pluginInstance.load()
             }
+            stage = PluginInstallStage.REGISTER
+            if (
+                PluginCompatibilityPolicy.useLegacyCloudStreamIdentity(data.url) &&
+                data.internalName.endsWith("Provider") &&
+                APIHolder.allProviders.withLock {
+                    APIHolder.allProviders.none { provider ->
+                        provider.sourcePlugin == pluginInstance.filename
+                    }
+                }
+            ) {
+                throw IllegalStateException(
+                    "Extension ${data.internalName} loaded but did not register its provider"
+                )
+            }
             Log.i(TAG, "Loaded plugin ${data.internalName} successfully")
             clearPluginQuarantine(filePath)
+            lastInstallFailure = null
             currentlyLoading = null
             true
+        } catch (e: CancellationException) {
+            currentlyLoading = null
+            throw e
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to load $file: ${Log.getStackTraceString(e)}")
-            showToast(
-                // context.getActivity(), // we are not always on the main thread
-                context.getString(R.string.plugin_load_fail).format(fileName),
-                Toast.LENGTH_LONG
-            )
-            // A plugin can fail after it has inserted APIs/classloaders. Remove all
-            // partial state and prevent another automatic load on the next startup.
+            recordInstallFailure(data.internalName, stage, e)
+            // Remove only the partially loaded runtime state. The saved installation and
+            // its file must survive transient startup failures so every source can retry
+            // on the next launch instead of silently disappearing from the app.
             runCatching { unloadPlugin(filePath) }
-            quarantinePlugin(filePath)
+            clearPluginQuarantine(filePath)
             currentlyLoading = null
             false
         }
@@ -808,7 +905,15 @@ object PluginManager {
         expectedFileSize: Long? = null,
     ): Boolean {
         val file = getPluginPath(activity, internalName, repositoryUrl)
-        return downloadPlugin(activity, pluginUrl, pluginHash, internalName, file, loadPlugin, expectedFileSize)
+        return downloadPlugin(
+            activity as Context,
+            pluginUrl,
+            pluginHash,
+            internalName,
+            file,
+            loadPlugin,
+            expectedFileSize,
+        )
     }
 
     suspend fun downloadPlugin(
@@ -819,17 +924,43 @@ object PluginManager {
         file: File,
         loadPlugin: Boolean,
         expectedFileSize: Long? = null,
+    ): Boolean = downloadPlugin(
+        activity as Context,
+        pluginUrl,
+        pluginHash,
+        internalName,
+        file,
+        loadPlugin,
+        expectedFileSize,
+    )
+
+    suspend fun downloadPlugin(
+        context: Context,
+        pluginUrl: String,
+        pluginHash: String?,
+        internalName: String,
+        file: File,
+        loadPlugin: Boolean,
+        expectedFileSize: Long? = null,
     ): Boolean {
+        lastInstallFailure = null
         try {
             Log.d(TAG, "Downloading plugin: $pluginUrl to ${file.absolutePath}")
             // The plugin file needs to be salted with the repository url hash as to allow multiple repositories with the same internal plugin names
             val newFile = downloadPluginToFile(
-                activity,
+                context,
                 pluginUrl,
                 file,
                 pluginHash,
                 expectedFileSize
-            ) ?: return false
+            ) ?: run {
+                recordInstallFailure(
+                    internalName,
+                    PluginInstallStage.DOWNLOAD,
+                    fallbackMessage = "tải xuống hoặc kiểm tra hash/kích thước thất bại",
+                )
+                return false
+            }
 
             val data = PluginData(
                 internalName,
@@ -842,16 +973,20 @@ object PluginManager {
             return if (loadPlugin) {
                 unloadPlugin(file.absolutePath)
                 loadPlugin(
-                    activity,
+                    context,
                     newFile,
                     data
                 )
             } else {
                 setPluginData(data)
+                lastInstallFailure = null
                 true
             }
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
             logError(e)
+            recordInstallFailure(internalName, PluginInstallStage.DOWNLOAD, e)
             return false
         }
     }
@@ -887,8 +1022,7 @@ object PluginManager {
         ___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins(activity)
         afterPluginsLoadedEvent.invoke(false)
 
-        val urls = (getKey<Array<RepositoryData>>(REPOSITORIES_KEY)
-            ?: emptyArray()) + PREBUILT_REPOSITORIES
+        val urls = RepositoryManager.getRepositories() + PREBUILT_REPOSITORIES
         val onlinePlugins = urls.toList().amap {
             getRepoPlugins(it) ?: emptyList()
         }.flatten().distinctBy { it.plugin.url }

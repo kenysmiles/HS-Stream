@@ -512,7 +512,13 @@ class HomeViewModel : ViewModel() {
 
             // if we don't need to reload and we have a valid homepage or currently loading the same thing then return
             val currentLoading = isCurrentlyLoadingName
-            if (!forceReload && (currentPage is Resource.Success && currentPage.value.isNotEmpty() || (currentLoading != null && currentLoading == preferredApiName))) {
+            val currentApiName = apiName.value
+            if (!forceReload && (
+                    (currentPage is Resource.Success && currentPage.value.isNotEmpty() &&
+                        currentApiName == preferredApiName) ||
+                        (currentLoading != null && currentLoading == preferredApiName)
+                    )
+            ) {
                 return@ioSafe
             }
 

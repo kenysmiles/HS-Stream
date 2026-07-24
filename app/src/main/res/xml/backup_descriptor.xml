@@ -1,3 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- A restored pairing secret would clone another device's account access. -->
+    <exclude domain="sharedpref" path="hs_firebase_auth.xml" />
 </full-backup-content>

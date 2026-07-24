@@ -5,9 +5,12 @@ HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f5
 ## 2.0.2
 
 - sửa KKPHIM theo endpoint chính thức, chặn phản hồi không phải JSON và tự dùng trang danh sách dự phòng khi API lỗi;
+- thêm danh mục KKPHIM thuyết minh/lồng tiếng và tách định danh lịch sử của hai nguồn tích hợp;
+- giải mã URL HLS/MP4 thật từ trang player bọc của YANHH3D;
 - thêm lớp nhận dạng tương thích lúc nạp `.cs3` để extension CloudStream hoạt động trong package HS Stream;
+- hiển thị đầy đủ plugin trong repository, bỏ hộp cảnh báo `.cs3` và giữ xác minh hash/kích thước;
 - màn tài khoản chỉ hiện trạng thái đồng bộ và nút đăng xuất/ngắt liên kết sau khi đã đăng nhập;
-- cập nhật toàn bộ launcher icon và banner TV theo biểu tượng HS Stream mới.
+- cập nhật toàn bộ launcher icon, sửa vùng an toàn adaptive icon và banner TV theo biểu tượng HS Stream mới.
 
 ## 2.0.1
 
@@ -20,7 +23,7 @@ HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f5
 Các sửa đổi chính:
 
 - đổi package phát hành thành `com.hsplayer.app`, phiên bản `2.0.0` (`7`);
-- tích hợp YANHH3D/Supabase và KKPHIM dưới dạng `MainAPI`;
+- tích hợp YANHH3D và KKPHIM dưới dạng `MainAPI`;
 - thêm repository Vietnamese Movie và xác minh kích thước/SHA-256 của `.cs3`;
 - chỉ nạp extension theo nhu cầu, giữ Safe Mode khi extension lỗi;
 - thêm Firebase Auth, ghép TV, Room/Firestore watch history và cài đặt bỏ qua theo phim;

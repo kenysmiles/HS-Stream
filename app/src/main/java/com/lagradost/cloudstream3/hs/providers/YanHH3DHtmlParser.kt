@@ -1,0 +1,164 @@
+package com.lagradost.cloudstream3.hs.providers
+
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.json.JSONObject
+import java.util.Base64
+
+internal object YanHH3DHtmlParser {
+    data class CatalogItem(
+        val title: String,
+        val url: String,
+        val posterUrl: String?,
+        val badge: String?,
+    )
+
+    data class CatalogPage(
+        val items: List<CatalogItem>,
+        val hasNext: Boolean,
+    )
+
+    data class Details(
+        val title: String,
+        val posterUrl: String?,
+        val plot: String?,
+        val watchUrl: String?,
+    )
+
+    data class EpisodeItem(
+        val name: String,
+        val url: String,
+        val group: String,
+        val number: Int?,
+    )
+
+    data class SourceItem(
+        val name: String,
+        val url: String,
+    )
+
+    data class EpisodePage(
+        val episodes: List<EpisodeItem>,
+        val sources: List<SourceItem>,
+    )
+
+    fun parseCatalog(html: String, baseUrl: String): CatalogPage {
+        val document = Jsoup.parse(html, baseUrl)
+        val items = document.select(".film_list-wrap .flw-item").mapNotNull { card ->
+            val link = card.selectFirst("a.film-poster-ahref[href]") ?: return@mapNotNull null
+            val title = link.attr("title").trim()
+                .ifBlank { card.selectFirst(".film-name")?.text()?.trim().orEmpty() }
+            val url = link.absolute("href")
+            if (title.isBlank() || url.isBlank()) return@mapNotNull null
+
+            val poster = card.selectFirst("img.film-poster-img")
+                ?.let { image -> image.absolute("data-src").ifBlank { image.absolute("src") } }
+                ?.takeIf(String::isNotBlank)
+            CatalogItem(
+                title = title,
+                url = url,
+                posterUrl = poster,
+                badge = card.selectFirst(".tick-rate")?.text()?.trim()?.takeIf(String::isNotBlank),
+            )
+        }.distinctBy(CatalogItem::url)
+
+        return CatalogPage(items, document.selectFirst("a[rel=next][href]") != null)
+    }
+
+    fun parseDetails(html: String, baseUrl: String): Details {
+        val document = Jsoup.parse(html, baseUrl)
+        val title = document.selectFirst("h1.film-name")?.text()?.trim().orEmpty()
+        val poster = document.selectFirst(".anisc-poster img")
+            ?.let { image -> image.absolute("data-src").ifBlank { image.absolute("src") } }
+            ?.takeIf(String::isNotBlank)
+        val plot = document.selectFirst(".film-description .text, .film-description")
+            ?.text()?.trim()?.takeIf(String::isNotBlank)
+        val watchUrl = document.selectFirst("a.btn-play[href]:not(.custom-button-sub)")
+            ?.absolute("href")
+            ?.takeIf(String::isNotBlank)
+            ?: document.selectFirst("a[href*='/tap-']")
+                ?.absolute("href")
+                ?.takeIf(String::isNotBlank)
+
+        return Details(title, poster, plot, watchUrl)
+    }
+
+    fun parseEpisodePage(html: String, baseUrl: String): EpisodePage {
+        val document = Jsoup.parse(html, baseUrl)
+        val groups = listOf("top-comment" to "Thuyết Minh", "new-comment" to "Vietsub")
+        val episodes = groups.flatMap { (id, group) ->
+            document.select("#$id a.ssl-item.ep-item[href]").mapNotNull { link ->
+                link.toEpisode(group)
+            }
+        }.ifEmpty {
+            document.select("#episodes-content a.ssl-item.ep-item[href]").mapNotNull { link ->
+                link.toEpisode("Thuyết Minh")
+            }
+        }.distinctBy { "${it.group}|${it.url}" }
+
+        val sources = document
+            .select("#servers-content #list_sv .btn3dsv[data-src], #list_sv .btn3dsv[data-src]")
+            .mapNotNull { link ->
+                val url = link.absolute("data-src")
+                if (url.isBlank()) null else SourceItem(
+                    name = link.text().trim().ifBlank { "YANHH3D" },
+                    url = url,
+                )
+            }
+            .distinctBy(SourceItem::url)
+
+        return EpisodePage(episodes, sources)
+    }
+
+    fun parsePlayerSources(html: String): List<String> {
+        val document = Jsoup.parse(html)
+        val obfuscatedSources = document.select("[data-obf]").mapNotNull { element ->
+            val payload = element.attr("data-obf").trim()
+            if (payload.isBlank()) return@mapNotNull null
+            runCatching {
+                val json = String(Base64.getDecoder().decode(payload), Charsets.UTF_8)
+                JSONObject(json).optString("sU").trim().takeIf(String::isNotBlank)
+            }.getOrNull()
+        }
+
+        val script = document.select("script").joinToString("\n") { it.data() }
+        val javascriptSources = listOf(
+            Regex("""\bcccc\s*=\s*[\"']([^\"']+)[\"']"""),
+            Regex("""[\"']file[\"']\s*:\s*[\"']([^\"']+)[\"']"""),
+            Regex("""\bfile\s*:\s*[\"']([^\"']+)[\"']"""),
+        ).flatMap { pattern ->
+            pattern.findAll(script).map { match -> match.groupValues[1].decodeJavascriptUrl() }.toList()
+        }
+
+        return (obfuscatedSources + javascriptSources)
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .distinct()
+    }
+
+    private fun Element.toEpisode(group: String): EpisodeItem? {
+        val url = absolute("href")
+        if (url.isBlank()) return null
+        val rawName = attr("title").trim()
+            .ifBlank { selectFirst(".ssli-order, .ep-name")?.text()?.trim().orEmpty() }
+            .ifBlank { text().trim() }
+        val displayName = when {
+            rawName.isBlank() -> group
+            rawName.startsWith("tập", true) -> rawName
+            else -> "Tập $rawName"
+        }
+        return EpisodeItem(
+            name = displayName,
+            url = url,
+            group = group,
+            number = Regex("\\d+").find(rawName)?.value?.toIntOrNull(),
+        )
+    }
+
+    private fun Element.absolute(attribute: String): String =
+        absUrl(attribute).ifBlank { attr(attribute).trim() }
+
+    private fun String.decodeJavascriptUrl(): String =
+        replace("\\/", "/")
+            .replace("\\u0026", "&", ignoreCase = true)
+            .replace("&amp;", "&")
+}

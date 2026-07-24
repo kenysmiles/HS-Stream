@@ -193,17 +193,50 @@ https://developer.android.com/design/ui/tv/samples/jet-fit
                     android:textStyle="bold"
                     tools:text="The Perfect Run The Perfect Run" />
 
-                <TextView
-                    android:id="@+id/result_episodes_text"
+                <LinearLayout
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_gravity="center_vertical"
-                    android:textColor="?attr/textColor"
-                    android:textSize="17sp"
-                    android:textStyle="normal"
-                    android:visibility="gone"
-                    tools:text="8 Episodes"
-                    tools:visibility="visible" />
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/result_episodes_text"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center_vertical"
+                        android:textColor="?attr/textColor"
+                        android:textSize="17sp"
+                        android:textStyle="normal"
+                        android:visibility="gone"
+                        tools:text="8 Episodes"
+                        tools:visibility="visible" />
+
+                    <androidx.appcompat.widget.AppCompatImageButton
+                        android:id="@+id/result_skip_intro_button"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
+                        android:layout_marginStart="8dp"
+                        android:background="?selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/hs_skip_intro"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_baseline_skip_next_24"
+                        android:visibility="gone"
+                        app:tint="?attr/textColor"
+                        tools:visibility="visible" />
+
+                    <androidx.appcompat.widget.AppCompatImageButton
+                        android:id="@+id/result_skip_ad_button"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
+                        android:layout_marginStart="4dp"
+                        android:background="?selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/hs_skip_ad"
+                        android:padding="8dp"
+                        android:src="@drawable/ic_baseline_fast_forward_24"
+                        android:visibility="gone"
+                        app:tint="?attr/textColor"
+                        tools:visibility="visible" />
+                </LinearLayout>
 
                 <LinearLayout
                     android:id="@+id/result_next_airing_holder"

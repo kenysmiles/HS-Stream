@@ -43,14 +43,32 @@ class HsAccountActivity : AppCompatActivity() {
         content.addView(status, matchWrap())
         refreshStatus()
 
-        val hasAccount = HsAuthManager.isAccountSignedIn() ||
-            HsAuthManager.currentHistoryOwnerUid() != null
-        if (hasAccount) {
+        val signedInAccount = HsAuthManager.isAccountSignedIn()
+        val linkedDevice = !signedInAccount && HsAuthManager.currentHistoryOwnerUid() != null
+        if (signedInAccount) {
             content.addView(TextView(this).apply {
                 text = "Lịch sử xem và cài đặt phim đang được đồng bộ theo tài khoản này."
                 textSize = 15f
             }, matchWrap(top = 16))
-            content.addView(button(if (BuildConfig.Q10_LITE) "Ngắt liên kết" else "Đăng xuất") {
+
+            pairingCode = input("Nhập mã 6 số từ thiết bị khác", InputType.TYPE_CLASS_NUMBER)
+            content.addView(pairingCode, matchWrap(top = 24))
+            content.addView(button("Xác nhận mã từ thiết bị khác") {
+                HsAuthManager.approvePairingCode(pairingCode.text.toString(), ::showResult)
+            }, matchWrap(top = 8))
+            content.addView(button("Đăng xuất") {
+                HsAuthManager.signOut()
+                render()
+            }, matchWrap(top = 24))
+            return ScrollView(this).apply { addView(content) }
+        }
+
+        if (linkedDevice) {
+            content.addView(TextView(this).apply {
+                text = "Lịch sử xem và cài đặt phim đang được đồng bộ từ tài khoản đã liên kết."
+                textSize = 15f
+            }, matchWrap(top = 16))
+            content.addView(button("Ngắt liên kết") {
                 HsAuthManager.signOut()
                 render()
             }, matchWrap(top = 24))
@@ -61,45 +79,46 @@ class HsAccountActivity : AppCompatActivity() {
             content.addView(button("Đăng nhập bằng Google") {
                 googleLauncher.launch(HsAuthManager.googleSignInIntent(this))
             }, matchWrap(top = 20))
+
+            email = input("Email", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+            password = input(
+                "Mật khẩu",
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            )
+            content.addView(email, matchWrap(top = 16))
+            content.addView(password, matchWrap(top = 8))
+            content.addView(button("Đăng nhập email") {
+                HsAuthManager.signInWithEmail(email.text.toString(), password.text.toString(), ::showResult)
+            }, matchWrap(top = 8))
+            content.addView(button("Tạo tài khoản email") {
+                HsAuthManager.createEmailAccount(email.text.toString(), password.text.toString(), ::showResult)
+            }, matchWrap(top = 8))
         }
 
-        email = input("Email", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-        password = input(
-            "Mật khẩu",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        )
-        content.addView(email, matchWrap(top = 16))
-        content.addView(password, matchWrap(top = 8))
-        content.addView(button("Đăng nhập email") {
-            HsAuthManager.signInWithEmail(email.text.toString(), password.text.toString(), ::showResult)
-        }, matchWrap(top = 8))
-        content.addView(button("Tạo tài khoản email") {
-            HsAuthManager.createEmailAccount(email.text.toString(), password.text.toString(), ::showResult)
-        }, matchWrap(top = 8))
-
-        pairingCode = input("Mã ghép 6 số", InputType.TYPE_CLASS_NUMBER)
+        content.addView(TextView(this).apply {
+            text = "Đăng nhập bằng mã"
+            textSize = 17f
+        }, matchWrap(top = 24))
+        pairingCode = input("Mã đăng nhập sẽ hiện ở đây", InputType.TYPE_CLASS_NUMBER).apply {
+            isFocusable = false
+            isClickable = false
+        }
         content.addView(pairingCode, matchWrap(top = 24))
-        if (BuildConfig.Q10_LITE) {
-            content.addView(button("Tạo mã ghép cho máy chiếu") {
-                HsAuthManager.createPairingCode { result ->
-                    runOnUiThread {
-                        result.onSuccess { value ->
-                            if (value.length == 6 && value.all(Char::isDigit)) {
-                                pairingCode.setText(value)
-                                toast("Nhập mã này trên điện thoại đã đăng nhập")
-                            } else {
-                                toast("Đã liên kết tài khoản")
-                                render()
-                            }
-                        }.onFailure { toast(it.message ?: "Không tạo được mã ghép") }
-                    }
+        content.addView(button("Hiện mã đăng nhập") {
+            HsAuthManager.createPairingCode { result ->
+                runOnUiThread {
+                    result.onSuccess { value ->
+                        if (value.length == 6 && value.all(Char::isDigit)) {
+                            pairingCode.setText(value)
+                            toast("Nhập mã này trên một thiết bị đã đăng nhập HS Stream")
+                        } else {
+                            toast("Thiết bị đã đăng nhập thành công")
+                            render()
+                        }
+                    }.onFailure { toast(it.message ?: "Không tạo được mã đăng nhập") }
                 }
-            }, matchWrap(top = 8))
-        } else {
-            content.addView(button("Xác nhận mã của máy chiếu") {
-                HsAuthManager.approvePairingCode(pairingCode.text.toString(), ::showResult)
-            }, matchWrap(top = 8))
-        }
+            }
+        }, matchWrap(top = 8))
 
         return ScrollView(this).apply { addView(content) }
     }

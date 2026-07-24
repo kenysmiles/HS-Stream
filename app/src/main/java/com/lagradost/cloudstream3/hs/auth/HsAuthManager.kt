@@ -2,47 +2,62 @@ package com.lagradost.cloudstream3.hs.auth
 
 import android.content.Context
 import android.content.Intent
+import android.util.Patterns
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
-import com.google.firebase.firestore.FieldValue
-import com.google.firebase.firestore.FirebaseFirestore
-import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
+import com.lagradost.cloudstream3.hs.supabase.HsSupabaseClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.security.SecureRandom
-import java.util.Date
+import java.util.UUID
+
+data class HsPairingDeviceCredentials(val deviceId: String, val deviceSecret: String)
 
 object HsAuthManager {
     private const val PREFS = "hs_firebase_auth"
     private const val LINKED_OWNER = "linked_owner_uid"
-    private const val PAIRING_LIFETIME_MS = 10 * 60 * 1000L
+    private const val PAIRING_DEVICE_ID = "pairing_device_id_v2"
+    private const val PAIRING_DEVICE_SECRET = "pairing_device_secret_v2"
+    private const val LEGACY_PAIRING_DEVICE_UID = "pairing_device_uid"
+    private const val PAIRING_POLL_INTERVAL_MS = 2_000L
+    private const val PAIRING_POLL_ATTEMPTS = 300
 
     private lateinit var appContext: Context
     private val auth by lazy { FirebaseAuth.getInstance() }
-    private val firestore by lazy { FirebaseFirestore.getInstance() }
     private val random = SecureRandom()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var pairingWatchJob: Job? = null
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        if (BuildConfig.Q10_LITE && auth.currentUser == null) {
-            auth.signInAnonymously()
-        }
     }
 
-    fun currentHistoryOwnerUid(): String? {
-        val linked = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(LINKED_OWNER, null)
-        if (!linked.isNullOrBlank()) return linked
-        return auth.currentUser?.takeUnless { it.isAnonymous }?.uid
+    fun currentHistoryOwnerUid(): String? = linkedOwnerUid() ?: currentSignedInAccountUid()
+
+    fun currentSignedInAccountUid(): String? = auth.currentUser
+        ?.takeUnless { it.isAnonymous || isLegacyPairingDevice(it.uid) }
+        ?.uid
+
+    fun currentPairingDeviceCredentials(): HsPairingDeviceCredentials? {
+        if (linkedOwnerUid() == null) return null
+        return readDeviceCredentials()
     }
 
-    fun isAccountSignedIn(): Boolean = auth.currentUser?.isAnonymous == false
+    fun isAccountSignedIn(): Boolean = currentSignedInAccountUid() != null
 
-    fun accountLabel(): String? = auth.currentUser?.takeUnless { it.isAnonymous }?.let { user ->
-        user.displayName ?: user.email ?: user.uid
-    }
+    fun accountLabel(): String? = auth.currentUser
+        ?.takeIf { currentSignedInAccountUid() == it.uid }
+        ?.let { user -> user.displayName ?: user.email ?: user.uid }
 
     fun signInWithGoogleResult(data: Intent?, callback: (Result<Unit>) -> Unit) {
         GoogleSignIn.getSignedInAccountFromIntent(data)
@@ -68,6 +83,7 @@ object HsAuthManager {
         auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
             .addOnSuccessListener {
                 clearLinkedOwner()
+                clearLegacyPairingDevice()
                 syncHistoryAfterLogin()
                 callback(Result.success(Unit))
             }
@@ -75,103 +91,205 @@ object HsAuthManager {
     }
 
     fun signInWithEmail(email: String, password: String, callback: (Result<Unit>) -> Unit) {
-        auth.signInWithEmailAndPassword(email.trim(), password)
+        val normalizedEmail = email.trim()
+        emailInputError(normalizedEmail, password, creatingAccount = false)?.let {
+            callback(Result.failure(IllegalArgumentException(it)))
+            return
+        }
+        auth.signInWithEmailAndPassword(normalizedEmail, password)
             .addOnSuccessListener {
                 clearLinkedOwner()
+                clearLegacyPairingDevice()
                 syncHistoryAfterLogin()
                 callback(Result.success(Unit))
             }
-            .addOnFailureListener { callback(Result.failure(it)) }
+            .addOnFailureListener {
+                callback(Result.failure(friendlyEmailAuthError(it, creatingAccount = false)))
+            }
     }
 
     fun createEmailAccount(email: String, password: String, callback: (Result<Unit>) -> Unit) {
-        auth.createUserWithEmailAndPassword(email.trim(), password)
+        val normalizedEmail = email.trim()
+        emailInputError(normalizedEmail, password, creatingAccount = true)?.let {
+            callback(Result.failure(IllegalArgumentException(it)))
+            return
+        }
+        auth.createUserWithEmailAndPassword(normalizedEmail, password)
             .addOnSuccessListener {
                 clearLinkedOwner()
+                clearLegacyPairingDevice()
                 syncHistoryAfterLogin()
                 callback(Result.success(Unit))
             }
-            .addOnFailureListener { callback(Result.failure(it)) }
+            .addOnFailureListener {
+                callback(Result.failure(friendlyEmailAuthError(it, creatingAccount = true)))
+            }
     }
 
     fun signOut() {
-        auth.signOut()
+        pairingWatchJob?.cancel()
+        val linkedCredentials = currentPairingDeviceCredentials()
+        if (linkedCredentials != null) {
+            scope.launch {
+                HsSupabaseClient.unlinkDevice(
+                    linkedCredentials.deviceId,
+                    linkedCredentials.deviceSecret,
+                )
+            }
+        }
         clearLinkedOwner()
-        if (BuildConfig.Q10_LITE) auth.signInAnonymously()
+        auth.signOut()
+        HsHistoryRepository.onAccountChanged()
     }
 
     fun createPairingCode(callback: (Result<String>) -> Unit) {
-        fun createFor(uid: String) {
-            val code = (100_000 + random.nextInt(900_000)).toString()
-            val data = mapOf(
-                "deviceUid" to uid,
-                "status" to "pending",
-                "createdAt" to FieldValue.serverTimestamp(),
-                "expiresAt" to Date(System.currentTimeMillis() + PAIRING_LIFETIME_MS)
-            )
-            firestore.collection("pairing_codes").document(code).set(data)
-                .addOnSuccessListener {
-                    watchPairingCode(code, callback)
-                    callback(Result.success(code))
-                }
-                .addOnFailureListener { callback(Result.failure(it)) }
+        if (!HsSupabaseClient.isConfigured) {
+            callback(Result.failure(IllegalStateException("Chưa cấu hình Supabase cho mã đăng nhập")))
+            return
         }
-
-        val user = auth.currentUser
-        if (user != null) createFor(user.uid) else auth.signInAnonymously()
-            .addOnSuccessListener { createFor(it.user!!.uid) }
-            .addOnFailureListener { callback(Result.failure(it)) }
+        val credentials = getOrCreateDeviceCredentials()
+        pairingWatchJob?.cancel()
+        scope.launch {
+            HsSupabaseClient.createPairingCode(
+                credentials.deviceId,
+                credentials.deviceSecret,
+            ).onSuccess { code ->
+                callback(Result.success(code))
+                watchPairingCode(code, credentials, callback)
+            }.onFailure { callback(Result.failure(it)) }
+        }
     }
 
-    private fun watchPairingCode(code: String, callback: (Result<String>) -> Unit) {
-        firestore.collection("pairing_codes").document(code).addSnapshotListener { snapshot, error ->
-            if (error != null) {
-                callback(Result.failure(error))
-                return@addSnapshotListener
-            }
-            val ownerUid = snapshot?.getString("ownerUid")
-            if (snapshot?.getString("status") == "approved" && !ownerUid.isNullOrBlank()) {
-                appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .edit().putString(LINKED_OWNER, ownerUid).apply()
-                HsHistoryRepository.mergeFromCloud()
-                HsHistoryRepository.flushToCloud()
-                callback(Result.success(ownerUid))
+    private fun watchPairingCode(
+        code: String,
+        credentials: HsPairingDeviceCredentials,
+        callback: (Result<String>) -> Unit,
+    ) {
+        pairingWatchJob = scope.launch {
+            repeat(PAIRING_POLL_ATTEMPTS) {
+                delay(PAIRING_POLL_INTERVAL_MS)
+                val ownerUid = HsSupabaseClient.pollPairingCode(
+                    code,
+                    credentials.deviceId,
+                    credentials.deviceSecret,
+                )
+                if (!ownerUid.isNullOrBlank()) {
+                    preferences().edit().putString(LINKED_OWNER, ownerUid).apply()
+                    HsHistoryRepository.onAccountChanged()
+                    callback(Result.success(ownerUid))
+                    return@launch
+                }
             }
         }
     }
 
     fun approvePairingCode(code: String, callback: (Result<Unit>) -> Unit) {
-        val owner = auth.currentUser?.takeUnless { it.isAnonymous }
-            ?: return callback(Result.failure(IllegalStateException("Cần đăng nhập tài khoản trước")))
-        val pairRef = firestore.collection("pairing_codes").document(code.trim())
-        firestore.runTransaction { transaction ->
-            val pair = transaction.get(pairRef)
-            val deviceUid = pair.getString("deviceUid")
-                ?: throw IllegalStateException("Mã ghép không hợp lệ")
-            val expiresAt = pair.getDate("expiresAt")?.time ?: 0L
-            check(expiresAt > System.currentTimeMillis()) { "Mã ghép đã hết hạn" }
-            check(pair.getString("status") == "pending") { "Mã ghép đã được sử dụng" }
-            val deviceRef = firestore.collection("users").document(owner.uid)
-                .collection("devices").document(deviceUid)
-            transaction.set(deviceRef, mapOf(
-                "deviceUid" to deviceUid,
-                "authorized" to true,
-                "authorizedAt" to FieldValue.serverTimestamp()
-            ))
-            transaction.update(pairRef, mapOf("status" to "approved", "ownerUid" to owner.uid))
-        }.addOnSuccessListener { callback(Result.success(Unit)) }
-            .addOnFailureListener { callback(Result.failure(it)) }
+        val normalized = code.trim()
+        if (currentSignedInAccountUid() == null) {
+            callback(Result.failure(IllegalStateException("Cần đăng nhập tài khoản trước")))
+            return
+        }
+        if (normalized.length != 6 || !normalized.all(Char::isDigit)) {
+            callback(Result.failure(IllegalArgumentException("Mã ghép phải gồm đúng 6 chữ số")))
+            return
+        }
+        scope.launch {
+            callback(HsSupabaseClient.approvePairingCode(normalized))
+        }
+    }
+
+    private fun linkedOwnerUid(): String? {
+        if (!::appContext.isInitialized) return null
+        return preferences().getString(LINKED_OWNER, null)?.takeIf(String::isNotBlank)
     }
 
     private fun clearLinkedOwner() {
         if (::appContext.isInitialized) {
-            appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().remove(LINKED_OWNER).apply()
+            preferences().edit().remove(LINKED_OWNER).apply()
         }
     }
 
+    @Synchronized
+    private fun getOrCreateDeviceCredentials(): HsPairingDeviceCredentials {
+        readDeviceCredentials()?.let { return it }
+        val deviceId = UUID.randomUUID().toString()
+        val secretBytes = ByteArray(32).also(random::nextBytes)
+        val deviceSecret = secretBytes.joinToString("") {
+            (it.toInt() and 0xff).toString(16).padStart(2, '0')
+        }
+        preferences().edit()
+            .putString(PAIRING_DEVICE_ID, deviceId)
+            .putString(PAIRING_DEVICE_SECRET, deviceSecret)
+            .apply()
+        return HsPairingDeviceCredentials(deviceId, deviceSecret)
+    }
+
+    private fun readDeviceCredentials(): HsPairingDeviceCredentials? {
+        if (!::appContext.isInitialized) return null
+        val deviceId = preferences().getString(PAIRING_DEVICE_ID, null)
+            ?.takeIf(String::isNotBlank) ?: return null
+        val deviceSecret = preferences().getString(PAIRING_DEVICE_SECRET, null)
+            ?.takeIf(String::isNotBlank) ?: return null
+        return HsPairingDeviceCredentials(deviceId, deviceSecret)
+    }
+
+    private fun isLegacyPairingDevice(uid: String): Boolean = ::appContext.isInitialized &&
+        preferences().getString(LEGACY_PAIRING_DEVICE_UID, null) == uid
+
+    private fun clearLegacyPairingDevice() {
+        if (::appContext.isInitialized) {
+            preferences().edit().remove(LEGACY_PAIRING_DEVICE_UID).apply()
+        }
+    }
+
+    private fun preferences() = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     private fun syncHistoryAfterLogin() {
-        HsHistoryRepository.mergeFromCloud()
-        HsHistoryRepository.flushToCloud()
+        HsHistoryRepository.onAccountChanged()
+        HsSkipSettingsRepository.syncAccountSettings()
+    }
+
+    private fun emailInputError(
+        email: String,
+        password: String,
+        creatingAccount: Boolean,
+    ): String? = when {
+        email.isBlank() -> "Vui lòng nhập email"
+        !Patterns.EMAIL_ADDRESS.matcher(email).matches() -> "Địa chỉ email không hợp lệ"
+        password.isBlank() -> "Vui lòng nhập mật khẩu"
+        creatingAccount && password.length < 6 ->
+            "Mật khẩu phải có ít nhất 6 ký tự"
+        else -> null
+    }
+
+    private fun friendlyEmailAuthError(
+        error: Exception,
+        creatingAccount: Boolean,
+    ): Exception {
+        val code = (error as? FirebaseAuthException)?.errorCode.orEmpty()
+        val message = when (code) {
+            "ERROR_INVALID_EMAIL" -> "Địa chỉ email không hợp lệ"
+            "ERROR_WEAK_PASSWORD" -> "Mật khẩu quá yếu; hãy dùng ít nhất 6 ký tự"
+            "ERROR_EMAIL_ALREADY_IN_USE" ->
+                "Email này đã có tài khoản. Hãy đăng nhập bằng email hoặc Google thay vì đăng ký lại."
+            "ERROR_USER_NOT_FOUND", "ERROR_WRONG_PASSWORD", "ERROR_INVALID_CREDENTIAL" ->
+                "Email hoặc mật khẩu không đúng"
+            "ERROR_USER_DISABLED" -> "Tài khoản này đã bị vô hiệu hóa"
+            "ERROR_TOO_MANY_REQUESTS" ->
+                "Có quá nhiều lần thử. Vui lòng chờ một lúc rồi thử lại."
+            "ERROR_NETWORK_REQUEST_FAILED" ->
+                "Không kết nối được Firebase. Hãy kiểm tra mạng và thử lại."
+            "ERROR_OPERATION_NOT_ALLOWED" ->
+                "Đăng nhập Email/Password chưa được bật trên Firebase"
+            "ERROR_INVALID_API_KEY", "ERROR_APP_NOT_AUTHORIZED", "ERROR_API_NOT_AVAILABLE" ->
+                "Ứng dụng chưa được Firebase cấp quyền dùng Email/Password"
+            else -> when {
+                error.message.orEmpty().contains("API key", ignoreCase = true) ->
+                    "Khóa Firebase của ứng dụng không hợp lệ hoặc đang bị giới hạn"
+                creatingAccount -> "Không tạo được tài khoản email (${code.ifBlank { "Firebase" }})"
+                else -> "Không đăng nhập được bằng email (${code.ifBlank { "Firebase" }})"
+            }
+        }
+        return IllegalStateException(message, error)
     }
 }

@@ -8,41 +8,96 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Dao
 interface HsWatchHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: HsWatchHistory)
 
-    @Query("SELECT * FROM hs_watch_history WHERE dirty = 1 ORDER BY watchedAt ASC")
-    suspend fun dirty(): List<HsWatchHistory>
+    @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId AND dirty = 1 ORDER BY watchedAt ASC")
+    suspend fun dirty(ownerId: String): List<HsWatchHistory>
 
-    @Query("SELECT * FROM hs_watch_history")
-    suspend fun all(): List<HsWatchHistory>
+    @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId ORDER BY watchedAt DESC")
+    suspend fun all(ownerId: String): List<HsWatchHistory>
 
-    @Query("SELECT * FROM hs_watch_history WHERE stableKey = :key LIMIT 1")
-    suspend fun find(key: String): HsWatchHistory?
+    @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId AND stableKey = :key LIMIT 1")
+    suspend fun find(ownerId: String, key: String): HsWatchHistory?
 
-    @Query("SELECT * FROM hs_watch_history WHERE legacyChannelId = :legacyChannelId ORDER BY watchedAt DESC LIMIT 1")
-    suspend fun findByLegacyChannelId(legacyChannelId: String): HsWatchHistory?
+    @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId AND legacyChannelId = :legacyChannelId ORDER BY watchedAt DESC LIMIT 1")
+    suspend fun findByLegacyChannelId(ownerId: String, legacyChannelId: String): HsWatchHistory?
 
-    @Query("UPDATE hs_watch_history SET dirty = 0 WHERE stableKey = :key AND watchedAt = :watchedAt")
-    suspend fun markSynced(key: String, watchedAt: Long)
+    @Query("UPDATE hs_watch_history SET dirty = 0 WHERE ownerId = :ownerId AND stableKey = :key AND watchedAt = :watchedAt")
+    suspend fun markSynced(ownerId: String, key: String, watchedAt: Long)
 }
 
-@Database(entities = [HsWatchHistory::class], version = 1, exportSchema = true)
+@Database(entities = [HsWatchHistory::class], version = 2, exportSchema = true)
 abstract class HsHistoryDatabase : RoomDatabase() {
     abstract fun history(): HsWatchHistoryDao
 
     companion object {
         @Volatile private var instance: HsHistoryDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS hs_watch_history_v2 (
+                        ownerId TEXT NOT NULL,
+                        stableKey TEXT NOT NULL,
+                        schemaVersion INTEGER NOT NULL,
+                        providerId TEXT NOT NULL,
+                        mediaId TEXT NOT NULL,
+                        episodeId TEXT NOT NULL,
+                        legacyChannelId TEXT,
+                        dubStatus TEXT NOT NULL,
+                        season INTEGER,
+                        episode INTEGER,
+                        parentId INTEGER,
+                        legacyEpisodeId INTEGER,
+                        title TEXT NOT NULL,
+                        poster TEXT,
+                        mediaUrl TEXT,
+                        tvType TEXT NOT NULL,
+                        streamUrl TEXT,
+                        positionMs INTEGER NOT NULL,
+                        durationMs INTEGER NOT NULL,
+                        watchedAt INTEGER NOT NULL,
+                        isCompleted INTEGER NOT NULL,
+                        dirty INTEGER NOT NULL,
+                        PRIMARY KEY(ownerId, stableKey)
+                    )
+                    """.trimIndent()
+                )
+                database.execSQL(
+                    """
+                    INSERT INTO hs_watch_history_v2 (
+                        ownerId, stableKey, schemaVersion, providerId, mediaId, episodeId,
+                        legacyChannelId, dubStatus, season, episode, parentId, legacyEpisodeId,
+                        title, poster, mediaUrl, tvType, streamUrl, positionMs, durationMs,
+                        watchedAt, isCompleted, dirty
+                    )
+                    SELECT
+                        'app-default', stableKey, schemaVersion, providerId, mediaId, episodeId,
+                        legacyChannelId, dubStatus, season, episode, parentId, legacyEpisodeId,
+                        title, poster, NULL, 'TvSeries', streamUrl, positionMs, durationMs,
+                        watchedAt, isCompleted, dirty
+                    FROM hs_watch_history
+                    """.trimIndent()
+                )
+                database.execSQL("DROP TABLE hs_watch_history")
+                database.execSQL("ALTER TABLE hs_watch_history_v2 RENAME TO hs_watch_history")
+            }
+        }
+
         fun get(context: Context): HsHistoryDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 HsHistoryDatabase::class.java,
                 "hs-stream-history.db"
-            ).build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2)
+                .build().also { instance = it }
         }
     }
 }

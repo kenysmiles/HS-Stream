@@ -1,10 +1,20 @@
 package com.lagradost.cloudstream3.hs.skip
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.lagradost.cloudstream3.hs.auth.HsAuthManager
+import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviderIdentity
+import com.lagradost.cloudstream3.hs.supabase.HsSupabaseClient
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
+import com.lagradost.cloudstream3.ui.result.getLoadResponseIdFromUrl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 data class HsSkipSettings(
@@ -23,52 +33,199 @@ object HsSkipSettingsRepository {
     private const val PREFS = "hs_skip_settings"
     private lateinit var appContext: Context
     private val firestore by lazy { FirebaseFirestore.getInstance() }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        FirebaseAuth.getInstance().addAuthStateListener { syncAccountSettings() }
+        syncAccountSettings()
+    }
+
+    /** Promote legacy Firestore settings so Google/email and paired devices share Supabase data. */
+    fun syncAccountSettings() {
+        val ownerUid = HsSupabaseClient.signedInOwnerUid() ?: return
+        firestore.collection("users").document(ownerUid).collection("skip_settings").get()
+            .addOnSuccessListener { snapshot ->
+                scope.launch {
+                    snapshot.documents.forEach { document ->
+                        document.data?.toSettings()?.let { settings ->
+                            saveLocal(settings)
+                            HsSupabaseClient.upsertSkipSettings(
+                                settings.toSupabaseMap(ownerUid)
+                            )
+                        }
+                    }
+                }
+            }
     }
 
     fun mediaId(meta: ResultEpisode): String {
         val payload = runCatching { JSONObject(meta.data) }.getOrNull()
-        return payload?.optString("mediaId")?.takeIf(String::isNotBlank)
+        val providerId = payload?.optString("providerId")?.takeIf(String::isNotBlank)
+            ?: meta.apiName
+        val settingsId = payload?.optString("settingsId")?.takeIf(String::isNotBlank)
+            ?: payload?.optString("mediaId")?.takeIf(String::isNotBlank)
             ?: meta.parentId.toString()
+        return "$providerId|$settingsId"
+    }
+
+    fun mediaId(providerName: String, url: String): String? {
+        if (providerName.isBlank() || url.isBlank()) return null
+        val builtInProviderId = HsBuiltInProviderIdentity.providerId(providerName)
+        val providerId = builtInProviderId ?: providerName
+        val settingsId = if (builtInProviderId != null) {
+            url.substringBefore('?').trimEnd('/').substringAfterLast('/')
+                .takeIf(String::isNotBlank) ?: return null
+        } else {
+            getLoadResponseIdFromUrl(url, providerName).toString()
+        }
+        return "$providerId|$settingsId"
     }
 
     fun load(movieId: String, callback: (HsSkipSettings?) -> Unit) {
-        local(movieId)?.let(callback)
-        val ownerUid = HsAuthManager.currentHistoryOwnerUid()
-        if (ownerUid == null) {
-            if (local(movieId) == null) callback(null)
+        val local = local(movieId)
+        local?.let(callback)
+        if (HsSupabaseClient.signedInOwnerUid() != null) {
+            scope.launch {
+                val rows = HsSupabaseClient.fetchSkipSettings(movieId)
+                if (rows == null) {
+                    loadFromFirestore(movieId, HsAuthManager.currentHistoryOwnerUid(), local, callback)
+                    return@launch
+                }
+                val settings = rows.optJSONObject(0)?.toSettings()
+                if (settings == null) {
+                    loadFromFirestore(
+                        movieId,
+                        HsAuthManager.currentHistoryOwnerUid(),
+                        local,
+                        callback,
+                        promoteToSupabase = true,
+                    )
+                } else {
+                    saveLocal(settings)
+                    deliver(callback, settings)
+                }
+            }
             return
         }
-        firestore.collection("users").document(ownerUid)
-            .collection("skip_settings").document(safeDocumentId(movieId)).get()
-            .addOnSuccessListener { snapshot ->
-                val settings = snapshot.data?.toSettings()
-                if (settings != null) saveLocal(settings)
-                callback(settings ?: local(movieId))
+        val ownerUid = HsAuthManager.currentHistoryOwnerUid()
+        if (ownerUid == null) {
+            if (local == null) callback(null)
+            return
+        }
+        val device = HsAuthManager.currentPairingDeviceCredentials()
+        if (device != null) {
+            scope.launch {
+                val rows = HsSupabaseClient.fetchSkipSettingsForDevice(
+                    device.deviceId,
+                    device.deviceSecret,
+                    movieId,
+                )
+                if (rows == null) {
+                    loadFromFirestore(movieId, ownerUid, local, callback)
+                    return@launch
+                }
+                val settings = rows.optJSONObject(0)?.toSettings()
+                if (settings == null) {
+                    loadFromFirestore(
+                        movieId,
+                        HsAuthManager.currentHistoryOwnerUid(),
+                        local,
+                        callback,
+                        promoteToSupabase = true,
+                    )
+                } else {
+                    saveLocal(settings)
+                    deliver(callback, settings)
+                }
             }
-            .addOnFailureListener { callback(local(movieId)) }
+            return
+        }
+        loadFromFirestore(movieId, ownerUid, local, callback)
+    }
+
+    fun loadLatest(movieId: String, callback: (HsSkipSettings?) -> Unit) {
+        val local = local(movieId)
+        if (HsSupabaseClient.signedInOwnerUid() != null) {
+            scope.launch {
+                val rows = HsSupabaseClient.fetchSkipSettings(movieId)
+                if (rows == null) {
+                    loadFromFirestore(movieId, HsAuthManager.currentHistoryOwnerUid(), local, callback)
+                    return@launch
+                }
+                val settings = rows.optJSONObject(0)?.toSettings()
+                if (settings != null) saveLocal(settings)
+                deliver(callback, settings ?: local)
+            }
+            return
+        }
+        val ownerUid = HsAuthManager.currentHistoryOwnerUid()
+        if (ownerUid == null) {
+            callback(local)
+            return
+        }
+        val device = HsAuthManager.currentPairingDeviceCredentials()
+        if (device != null) {
+            scope.launch {
+                val rows = HsSupabaseClient.fetchSkipSettingsForDevice(
+                    device.deviceId,
+                    device.deviceSecret,
+                    movieId,
+                )
+                if (rows == null) {
+                    loadFromFirestore(movieId, ownerUid, local, callback)
+                    return@launch
+                }
+                val settings = rows.optJSONObject(0)?.toSettings()
+                if (settings != null) saveLocal(settings)
+                deliver(callback, settings ?: local)
+            }
+            return
+        }
+        loadFromFirestore(movieId, ownerUid, local, callback)
     }
 
     fun save(settings: HsSkipSettings, callback: ((Result<Unit>) -> Unit)? = null) {
         saveLocal(settings)
+        val supabaseOwner = HsSupabaseClient.signedInOwnerUid()
+        if (supabaseOwner != null) {
+            scope.launch {
+                val success = HsSupabaseClient.upsertSkipSettings(
+                    settings.toSupabaseMap(supabaseOwner)
+                )
+                if (success) deliver(callback, Result.success(Unit))
+                else saveToFirestore(settings, supabaseOwner, callback)
+            }
+            return
+        }
         val ownerUid = HsAuthManager.currentHistoryOwnerUid()
         if (ownerUid == null) {
             callback?.invoke(Result.success(Unit))
             return
         }
-        firestore.collection("users").document(ownerUid)
-            .collection("skip_settings").document(safeDocumentId(settings.movieId))
-            .set(settings.toMap(), SetOptions.merge())
-            .addOnSuccessListener { callback?.invoke(Result.success(Unit)) }
-            .addOnFailureListener { callback?.invoke(Result.failure(it)) }
+        val device = HsAuthManager.currentPairingDeviceCredentials()
+        if (device != null) {
+            scope.launch {
+                val success = HsSupabaseClient.upsertSkipSettingsForDevice(
+                    device.deviceId,
+                    device.deviceSecret,
+                    settings.toSupabaseMap(ownerUid),
+                )
+                if (success) deliver(callback, Result.success(Unit))
+                else deliver(callback, Result.failure(IllegalStateException("Không đồng bộ được cài đặt phim")))
+            }
+            return
+        }
+        saveToFirestore(settings, ownerUid, callback)
     }
 
     private fun local(movieId: String): HsSkipSettings? {
         if (!::appContext.isInitialized) return null
-        val raw = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(movieId, null) ?: return null
+        val preferences = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = preferences.getString(localKey(movieId), null)
+            ?: preferences.getString(movieId, null)
+            ?: return null
         return runCatching {
             val json = JSONObject(raw)
             HsSkipSettings(
@@ -85,19 +242,36 @@ object HsSkipSettingsRepository {
     private fun saveLocal(settings: HsSkipSettings) {
         if (!::appContext.isInitialized) return
         appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(settings.movieId, JSONObject(settings.toMap()).toString())
+            .putString(localKey(settings.movieId), JSONObject(settings.toMap()).toString())
             .apply()
     }
 
     private fun Map<String, Any>.toSettings(): HsSkipSettings? {
-        val movieId = this["movieId"]?.toString()?.takeIf(String::isNotBlank) ?: return null
+        val movieId = (this["movieId"] ?: this["movie_id"])
+            ?.toString()?.takeIf(String::isNotBlank) ?: return null
         return HsSkipSettings(
             movieId = movieId,
-            movieName = this["movieName"]?.toString().orEmpty(),
-            skipIntroStartSeconds = (this["skipIntroStartSeconds"] as? Number)?.toInt() ?: 0,
-            skipIntroDurationSeconds = (this["skipIntroDurationSeconds"] as? Number)?.toInt() ?: 0,
-            skipAdDurationSeconds = (this["skipAdDurationSeconds"] as? Number)?.toInt() ?: 0,
-            autoSkipIntroEnabled = this["autoSkipIntroEnabled"] as? Boolean ?: true,
+            movieName = (this["movieName"] ?: this["movie_name"])?.toString().orEmpty(),
+            skipIntroStartSeconds = ((this["skipIntroStartSeconds"]
+                ?: this["intro_start_seconds"]) as? Number)?.toInt() ?: 0,
+            skipIntroDurationSeconds = ((this["skipIntroDurationSeconds"]
+                ?: this["intro_end_seconds"]) as? Number)?.toInt() ?: 0,
+            skipAdDurationSeconds = ((this["skipAdDurationSeconds"]
+                ?: this["ad_skip_seconds"]) as? Number)?.toInt() ?: 0,
+            autoSkipIntroEnabled = (this["autoSkipIntroEnabled"]
+                ?: this["auto_skip_intro_enabled"]) as? Boolean ?: true,
+        )
+    }
+
+    private fun JSONObject.toSettings(): HsSkipSettings? {
+        val movieId = optString("movie_id").takeIf(String::isNotBlank) ?: return null
+        return HsSkipSettings(
+            movieId = movieId,
+            movieName = optString("movie_name"),
+            skipIntroStartSeconds = optInt("intro_start_seconds"),
+            skipIntroDurationSeconds = optInt("intro_end_seconds"),
+            skipAdDurationSeconds = optInt("ad_skip_seconds"),
+            autoSkipIntroEnabled = optBoolean("auto_skip_intro_enabled", true),
         )
     }
 
@@ -109,6 +283,71 @@ object HsSkipSettingsRepository {
         "skipAdDurationSeconds" to skipAdDurationSeconds,
         "autoSkipIntroEnabled" to autoSkipIntroEnabled,
     )
+
+    private fun HsSkipSettings.toSupabaseMap(ownerUid: String): Map<String, Any> = mapOf(
+        "owner_id" to ownerUid,
+        "movie_id" to movieId,
+        "movie_name" to movieName,
+        "intro_start_seconds" to skipIntroStartSeconds,
+        "intro_end_seconds" to skipIntroDurationSeconds,
+        "ad_skip_seconds" to skipAdDurationSeconds,
+        "auto_skip_intro_enabled" to autoSkipIntroEnabled,
+    )
+
+    private fun loadFromFirestore(
+        movieId: String,
+        ownerUid: String?,
+        local: HsSkipSettings?,
+        callback: (HsSkipSettings?) -> Unit,
+        promoteToSupabase: Boolean = false,
+    ) {
+        if (ownerUid == null) {
+            deliver(callback, local)
+            return
+        }
+        firestore.collection("users").document(ownerUid)
+            .collection("skip_settings").document(safeDocumentId(movieId)).get()
+            .addOnSuccessListener { snapshot ->
+                val settings = snapshot.data?.toSettings()
+                if (settings != null) {
+                    saveLocal(settings)
+                    if (promoteToSupabase) {
+                        scope.launch {
+                            HsSupabaseClient.upsertSkipSettings(
+                                settings.toSupabaseMap(ownerUid)
+                            )
+                        }
+                    }
+                }
+                callback(settings ?: local)
+            }
+            .addOnFailureListener { callback(local) }
+    }
+
+    private fun saveToFirestore(
+        settings: HsSkipSettings,
+        ownerUid: String,
+        callback: ((Result<Unit>) -> Unit)?,
+    ) {
+        firestore.collection("users").document(ownerUid)
+            .collection("skip_settings").document(safeDocumentId(settings.movieId))
+            .set(settings.toMap(), SetOptions.merge())
+            .addOnSuccessListener { callback?.invoke(Result.success(Unit)) }
+            .addOnFailureListener { callback?.invoke(Result.failure(it)) }
+    }
+
+    private fun localKey(movieId: String): String {
+        val owner = HsSupabaseClient.signedInOwnerUid()
+            ?: HsAuthManager.currentHistoryOwnerUid()?.let { "linked:$it" }
+            ?: "app-default"
+        return "$owner|$movieId"
+    }
+
+    private fun <T> deliver(callback: ((T) -> Unit)?, value: T) {
+        if (callback == null) return
+        if (Looper.myLooper() == Looper.getMainLooper()) callback(value)
+        else mainHandler.post { callback(value) }
+    }
 
     // Same document ID transformation as the Flutter release.
     private fun safeDocumentId(movieId: String): String = movieId

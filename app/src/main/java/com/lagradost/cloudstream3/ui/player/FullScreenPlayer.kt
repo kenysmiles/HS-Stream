@@ -495,6 +495,9 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
         player.seekTime(85000) // skip 85s
     }
 
+    /** Handles DPAD-down while the TV overlay is hidden. */
+    protected open fun onHiddenDpadDown(): Boolean = false
+
     /** Provider/application specific per-title skip settings. */
     protected open fun showCustomSkipSettings(): Boolean = false
 
@@ -971,7 +974,14 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 onClickChange()
             }
 
-            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (isShowing || isShowingEpisodeOverlay) {
+                    return null
+                }
+                if (onHiddenDpadDown()) return true
+                onClickChange()
+            }
+
             KeyEvent.KEYCODE_DPAD_UP -> {
                 if (isShowing || isShowingEpisodeOverlay) {
                     return null

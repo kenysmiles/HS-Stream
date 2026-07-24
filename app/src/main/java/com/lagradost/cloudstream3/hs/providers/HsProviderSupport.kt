@@ -27,6 +27,26 @@ internal object HsProviderSupport {
     }
 }
 
+object HsBuiltInProviderIdentity {
+    private const val PREFIX = "builtin://hs-stream/"
+    const val YANHH3D = "${PREFIX}yanhh3d"
+    const val KKPHIM = "${PREFIX}kkphim"
+
+    private val providerIds = setOf(YANHH3D, KKPHIM)
+
+    fun providerId(providerName: String): String? = when (providerName) {
+        "YANHH3D" -> YANHH3D
+        "KKPHIM" -> KKPHIM
+        else -> null
+    }
+
+    fun handlesPayload(data: String?): Boolean {
+        val providerId = runCatching { JSONObject(data.orEmpty()).optString("providerId") }
+            .getOrNull()
+        return providerId in providerIds
+    }
+}
+
 object HsBuiltInProviders {
     private var registered = false
 
@@ -35,7 +55,7 @@ object HsBuiltInProviders {
         if (registered) return
         registered = true
         listOf(YanHH3DProvider(), KKPhimProvider()).forEach { provider ->
-            provider.sourcePlugin = "builtin://hs-stream/${provider.name}"
+            provider.sourcePlugin = requireNotNull(HsBuiltInProviderIdentity.providerId(provider.name))
             provider.init()
             APIHolder.allProviders.add(provider)
             APIHolder.addPluginMapping(provider)

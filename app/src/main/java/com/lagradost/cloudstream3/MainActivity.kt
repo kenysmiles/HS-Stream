@@ -82,6 +82,8 @@ import com.lagradost.cloudstream3.databinding.ActivityMainBinding
 import com.lagradost.cloudstream3.databinding.ActivityMainTvBinding
 import com.lagradost.cloudstream3.databinding.BottomResultviewPreviewBinding
 import com.lagradost.cloudstream3.hs.diagnostics.HsPlayerDiagnostics
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
@@ -89,8 +91,7 @@ import com.lagradost.cloudstream3.mvvm.observe
 import com.lagradost.cloudstream3.mvvm.observeNullable
 import com.lagradost.cloudstream3.network.initClient
 import com.lagradost.cloudstream3.plugins.PluginManager
-import com.lagradost.cloudstream3.plugins.PluginManager.___DO_NOT_CALL_FROM_A_PLUGIN_loadAllOnlinePlugins
-import com.lagradost.cloudstream3.plugins.PluginManager.loadSinglePlugin
+import com.lagradost.cloudstream3.plugins.PluginManager.loadAllSavedPlugins
 import com.lagradost.cloudstream3.receivers.VideoDownloadRestartReceiver
 import com.lagradost.cloudstream3.services.SubscriptionWorkManager
 import com.lagradost.cloudstream3.syncproviders.AccountManager
@@ -1359,16 +1360,10 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             }
         } else if (lastError == null) {
             ioSafe {
-                DataStoreHelper.currentHomePage?.let { homeApi ->
-                    // Built-in providers are ready immediately. External .cs3 files are
-                    // loaded only when selected, avoiding a startup PathClassLoader burst.
-                    mainPluginsLoadedEvent.invoke(
-                        getApiFromNameNull(homeApi) != null ||
-                            loadSinglePlugin(this@MainActivity, homeApi)
-                    )
-                } ?: run {
-                    mainPluginsLoadedEvent.invoke(false)
-                }
+                // The source picker and navigation need the complete installed provider
+                // set, not only whichever provider happened to be selected on Home.
+                loadAllSavedPlugins(this@MainActivity)
+                mainPluginsLoadedEvent.invoke(false)
 
 // Add your channel creation here
 
@@ -1512,6 +1507,30 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                         setUserData(syncViewModel.userData.value)
                         setWatchStatus(viewModel.watchStatus.value)
                         setSubscribeStatus(viewModel.subscribeStatus.value)
+
+                        val skipMediaId = lastPopup?.let { popup ->
+                            HsSkipSettingsRepository.mediaId(popup.apiName, popup.url)
+                        }
+                        resultviewPreviewSkipIntro.isVisible = skipMediaId != null
+                        resultviewPreviewSkipAd.isVisible = skipMediaId != null
+                        resultviewPreviewSkipIntro.setOnClickListener {
+                            skipMediaId?.let { mediaId ->
+                                HsSkipSettingsDialogs.showIntro(
+                                    this@MainActivity,
+                                    mediaId,
+                                    d.title,
+                                )
+                            }
+                        }
+                        resultviewPreviewSkipAd.setOnClickListener {
+                            skipMediaId?.let { mediaId ->
+                                HsSkipSettingsDialogs.showAd(
+                                    this@MainActivity,
+                                    mediaId,
+                                    d.title,
+                                )
+                            }
+                        }
 
                         resultviewPreviewBookmark.setOnClickListener {
                             //viewModel.updateWatchStatus(WatchType.PLANTOWATCH)

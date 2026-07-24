@@ -55,6 +55,9 @@ import com.lagradost.cloudstream3.actions.VideoClickActionHolder
 import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.cloudstream3.isLiveStream
+import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.metaproviders.SyncRedirector
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.debugAssert
@@ -373,7 +376,7 @@ fun LoadResponse.getId(): Int {
         ?: getLoadResponseIdFromUrl(uniqueUrl, apiName)
 }
 
-private fun getLoadResponseIdFromUrl(url: String, apiName: String): Int {
+fun getLoadResponseIdFromUrl(url: String, apiName: String): Int {
     return url.replace(getApiFromNameNull(apiName)?.mainUrl ?: "", "").replace("/", "")
         .hashCode()
 }
@@ -1379,6 +1382,13 @@ class ResultViewModel2 : ViewModel() {
                 )
 
                 options.addAll(
+                    listOf(
+                        txt(R.string.hs_skip_intro) to ACTION_HS_SKIP_INTRO,
+                        txt(R.string.hs_skip_ad) to ACTION_HS_SKIP_AD,
+                    )
+                )
+
+                options.addAll(
                     VideoClickActionHolder.makeOptionMap(activity, click.data)
                 )
 
@@ -1431,6 +1441,26 @@ class ResultViewModel2 : ViewModel() {
 
             ACTION_SHOW_DESCRIPTION -> {
                 _episodeSynopsis.postValue(click.data.description)
+            }
+
+            ACTION_HS_SKIP_INTRO -> {
+                activity?.let { context ->
+                    HsSkipSettingsDialogs.showIntro(
+                        context,
+                        HsSkipSettingsRepository.mediaId(click.data),
+                        click.data.headerName.ifBlank { click.data.name.orEmpty() },
+                    )
+                }
+            }
+
+            ACTION_HS_SKIP_AD -> {
+                activity?.let { context ->
+                    HsSkipSettingsDialogs.showAd(
+                        context,
+                        HsSkipSettingsRepository.mediaId(click.data),
+                        click.data.headerName.ifBlank { click.data.name.orEmpty() },
+                    )
+                }
             }
 
             /* not implemented, not used

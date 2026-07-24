@@ -95,11 +95,41 @@ data class PluginWrapper(
     }
 }
 
+internal object RepositoryCatalog {
+    const val VIETNAMESE_MOVIE_URL =
+        "https://gitlab.com/tearrs/movie/-/raw/main/repo.json"
+    private const val LEGACY_VIETNAMESE_MOVIE_HOST = "bom.so"
+    private const val LEGACY_VIETNAMESE_MOVIE_PATH = "/adaden"
+
+    fun normalize(
+        defaults: List<RepositoryData>,
+        stored: List<RepositoryData>,
+    ): List<RepositoryData> = (defaults + stored.map(::migrateLegacyUrl))
+        .distinctBy { it.url.trim().trimEnd('/').lowercase() }
+
+    private fun migrateLegacyUrl(repository: RepositoryData): RepositoryData =
+        if (isLegacyVietnameseMovieUrl(repository.url)) {
+            repository.copy(url = VIETNAMESE_MOVIE_URL)
+        } else {
+            repository.copy(url = repository.url.trim())
+        }
+
+    private fun isLegacyVietnameseMovieUrl(value: String): Boolean {
+        val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return false
+        return (uri.scheme.equals("http", true) || uri.scheme.equals("https", true)) &&
+            uri.host.equals(LEGACY_VIETNAMESE_MOVIE_HOST, true) &&
+            uri.userInfo == null &&
+            uri.port == -1 &&
+            uri.path.trimEnd('/').equals(LEGACY_VIETNAMESE_MOVIE_PATH, true) &&
+            uri.query == null &&
+            uri.fragment == null
+    }
+}
+
 
 object RepositoryManager {
     const val ONLINE_PLUGINS_FOLDER = "Extensions"
-    const val VIETNAMESE_MOVIE_REPOSITORY_URL =
-        "https://gitlab.com/tearrs/movie/-/raw/main/repo.json"
+    const val VIETNAMESE_MOVIE_REPOSITORY_URL = RepositoryCatalog.VIETNAMESE_MOVIE_URL
     private val defaultRepositories = arrayOf(
         RepositoryData("Vietnamese Movie", VIETNAMESE_MOVIE_REPOSITORY_URL)
     )
@@ -230,76 +260,70 @@ object RepositoryManager {
 
             // Prevent corrupting the plugin file if the operation fails
             val tempFile = File.createTempFile(file.name, ".tmp", context.cacheDir)
-
-            val response = app.get(
-                convertRawGitUrl(pluginUrl),
-                headers = mapOf(
-                    "Accept" to "application/octet-stream, application/zip, */*",
-                    "User-Agent" to "HSStream/${com.lagradost.cloudstream3.BuildConfig.VERSION_NAME}"
-                ),
-                allowRedirects = true
-            )
-            check(response.okhttpResponse.isSuccessful) {
-                "Extension download failed with HTTP ${response.okhttpResponse.code}"
-            }
-            val body = response.okhttpResponse.body
-
-            body.byteStream().use { body ->
-                tempFile.outputStream().use { fileSteam ->
-                    body.copyTo(fileSteam)
-                }
-            }
-
-            if (expectedFileSize != null && expectedFileSize >= 0L && tempFile.length() != expectedFileSize) {
-                val actualSize = tempFile.length()
-                tempFile.delete()
-                throw IllegalStateException(
-                    "Extension size mismatch for '${file.name}'. Expected $expectedFileSize bytes, got $actualSize bytes."
-                )
-            }
-
-            if (!expectedFileHash.isNullOrBlank()) {
-                val downloadHash = sha256(tempFile)
-                val normalizedExpectedHash = if (expectedFileHash.startsWith("sha256-", true)) {
-                    "sha256-${expectedFileHash.substringAfter('-').lowercase()}"
-                } else {
-                    "sha256-${expectedFileHash.lowercase()}"
-                }
-                if (normalizedExpectedHash != downloadHash) {
-                    tempFile.delete()
-                    throw IllegalStateException("Extension hash mismatch when validating '${file.name}'! Expected: '$normalizedExpectedHash', got: '$downloadHash'.")
-                }
-            }
-
-            // We prefer the operation to be atomic
             try {
-                Files.move(
-                    tempFile.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
+                val response = app.get(
+                    convertRawGitUrl(pluginUrl),
+                    headers = mapOf(
+                        "Accept" to "application/octet-stream, application/zip, */*",
+                        "User-Agent" to "HSStream/${com.lagradost.cloudstream3.BuildConfig.VERSION_NAME}"
+                    ),
+                    allowRedirects = true
                 )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tempFile.toPath(),
-                    file.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            }
+                check(response.okhttpResponse.isSuccessful) {
+                    "Extension download failed with HTTP ${response.okhttpResponse.code}"
+                }
+                val body = response.okhttpResponse.body
 
-            file
+                body.byteStream().use { responseBody ->
+                    tempFile.outputStream().use { fileStream ->
+                        responseBody.copyTo(fileStream)
+                    }
+                }
+
+                if (expectedFileSize != null && expectedFileSize >= 0L && tempFile.length() != expectedFileSize) {
+                    throw IllegalStateException(
+                        "Extension size mismatch for '${file.name}'. Expected $expectedFileSize bytes, got ${tempFile.length()} bytes."
+                    )
+                }
+
+                if (!expectedFileHash.isNullOrBlank()) {
+                    val downloadHash = sha256(tempFile)
+                    val normalizedExpectedHash = if (expectedFileHash.startsWith("sha256-", true)) {
+                        "sha256-${expectedFileHash.substringAfter('-').lowercase()}"
+                    } else {
+                        "sha256-${expectedFileHash.lowercase()}"
+                    }
+                    check(normalizedExpectedHash == downloadHash) {
+                        "Extension hash mismatch when validating '${file.name}'! Expected: '$normalizedExpectedHash', got: '$downloadHash'."
+                    }
+                }
+
+                // We prefer the operation to be atomic
+                try {
+                    Files.move(
+                        tempFile.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        tempFile.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING
+                    )
+                }
+
+                file
+            } finally {
+                if (tempFile.exists()) tempFile.delete()
+            }
         }
     }
 
     fun getRepositories(): Array<RepositoryData> {
         val stored = getKey<Array<RepositoryData>>(REPOSITORIES_KEY).orEmpty()
-        val migrated = stored.map { repository ->
-            if (repository.url.equals("https://bom.so/adaden", ignoreCase = true)) {
-                repository.copy(url = VIETNAMESE_MOVIE_REPOSITORY_URL)
-            } else repository
-        }
-        val repositories = (defaultRepositories + migrated)
-            .distinctBy { it.url.trimEnd('/').lowercase() }
+        val repositories = RepositoryCatalog.normalize(defaultRepositories.toList(), stored.toList())
             .toTypedArray()
         // Some .cs3 plugins verify that their repository is actually installed by
         // reading REPOSITORIES_KEY directly, so bundled repositories must be persisted.

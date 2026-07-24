@@ -46,6 +46,8 @@ import com.lagradost.cloudstream3.databinding.FragmentResultSwipeBinding
 import com.lagradost.cloudstream3.databinding.ResultRecommendationsBinding
 import com.lagradost.cloudstream3.databinding.ResultSyncBinding
 import com.lagradost.cloudstream3.databinding.TrailerCustomLayoutBinding
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.launchSafe
 import com.lagradost.cloudstream3.mvvm.logError
@@ -930,10 +932,35 @@ open class ResultFragmentPhone : BaseFragment<FragmentResultSwipeBinding>(
         observe(viewModel.page) { data ->
             if (data == null) return@observe
             resultBinding?.apply {
+                val skipMediaId = HsSkipSettingsRepository.mediaId(
+                    storedData.apiName,
+                    storedData.url,
+                )
+                val showSkipSettings = data is Resource.Success && skipMediaId != null
+                resultSkipIntroButton.isVisible = showSkipSettings
+                resultSkipAdButton.isVisible = showSkipSettings
                 PanelsChildGestureRegionObserver.Provider.get().apply {
                     register(resultCastItems)
                 }
                 (data as? Resource.Success)?.value?.let { d ->
+                    resultSkipIntroButton.setOnClickListener {
+                        skipMediaId?.let { mediaId ->
+                            HsSkipSettingsDialogs.showIntro(
+                                root.context,
+                                mediaId,
+                                d.title,
+                            )
+                        }
+                    }
+                    resultSkipAdButton.setOnClickListener {
+                        skipMediaId?.let { mediaId ->
+                            HsSkipSettingsDialogs.showAd(
+                                root.context,
+                                mediaId,
+                                d.title,
+                            )
+                        }
+                    }
                     resultVpn.setText(d.vpnText)
                     resultInfo.setText(d.metaText)
                     resultNoEpisodes.setText(d.noEpisodesFoundText)

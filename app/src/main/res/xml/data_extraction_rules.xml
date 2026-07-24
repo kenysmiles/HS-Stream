@@ -1,3 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="hs_firebase_auth.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="hs_firebase_auth.xml" />
+    </device-transfer>
 </data-extraction-rules>

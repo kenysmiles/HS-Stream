@@ -5,6 +5,7 @@ import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
+import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageData
 import com.lagradost.cloudstream3.MainPageRequest
@@ -16,9 +17,11 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
+import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.newTvSeriesSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -27,6 +30,11 @@ import com.lagradost.cloudstream3.hs.providers.HsProviderSupport.encode
 import com.lagradost.cloudstream3.hs.providers.HsProviderSupport.imageUrl
 import com.lagradost.cloudstream3.hs.providers.HsProviderSupport.objects
 import com.lagradost.cloudstream3.hs.providers.HsProviderSupport.text
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -44,7 +52,9 @@ class KKPhimProvider : MainAPI() {
         MainPageData("Phim mới cập nhật", "new", true),
         MainPageData("Phim bộ", "phim-bo", true),
         MainPageData("Phim lẻ", "phim-le", true),
-        MainPageData("Hoạt hình", "hoat-hinh", true)
+        MainPageData("Hoạt hình", "hoat-hinh", true),
+        MainPageData("Phim thuyết minh", "lang:thuyet-minh", true),
+        MainPageData("Phim lồng tiếng", "lang:long-tieng", true),
     )
     override val getMainPageTimeoutMs = 30_000L
     override val searchTimeoutMs = 30_000L
@@ -57,26 +67,48 @@ class KKPhimProvider : MainAPI() {
             "Referer" to "https://www.kkphim.com/"
         )
 
-    private suspend fun json(vararg urls: String): JSONObject {
-        urls.distinct().forEach { url ->
-            try {
-                val response = app.get(
-                    url,
-                    headers = apiHeaders,
-                    allowRedirects = true,
-                    timeout = 7
-                )
-                val body = response.text.trim().removePrefix("\uFEFF")
-                if (!response.okhttpResponse.isSuccessful || !body.startsWith('{')) {
-                    Log.w(
-                        TAG,
-                        "KKPHIM returned HTTP ${response.okhttpResponse.code} or non-JSON content for $url"
-                    )
-                    return@forEach
-                }
-                return JSONObject(body)
-            } catch (error: Throwable) {
-                Log.w(TAG, "KKPHIM request failed for $url", error)
+    private suspend fun fetchJson(url: String): JSONObject? = try {
+        val response = app.get(
+            url,
+            headers = apiHeaders,
+            allowRedirects = true,
+            timeout = 7
+        )
+        val body = response.text.trim().removePrefix("\uFEFF")
+        if (!response.okhttpResponse.isSuccessful || !body.startsWith('{')) {
+            Log.w(
+                TAG,
+                "KKPHIM returned HTTP ${response.okhttpResponse.code} or non-JSON content for $url"
+            )
+            null
+        } else {
+            JSONObject(body)
+        }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Throwable) {
+        Log.w(TAG, "KKPHIM request failed for $url", error)
+        null
+    }
+
+    /**
+     * Hedge fallback endpoints after a short delay. A degraded endpoint can no longer make
+     * detail loading wait for its full timeout before the healthy endpoint is attempted.
+     */
+    private suspend fun json(vararg urls: String): JSONObject = coroutineScope {
+        val candidates = urls.distinct()
+        val results = Channel<JSONObject?>(candidates.size)
+        val jobs = candidates.mapIndexed { index, url ->
+            launch {
+                if (index > 0) delay(index * FALLBACK_HEDGE_DELAY_MS)
+                results.send(fetchJson(url))
+            }
+        }
+        repeat(candidates.size) {
+            val result = results.receive()
+            if (result != null) {
+                jobs.forEach { job -> job.cancel() }
+                return@coroutineScope result
             }
         }
         throw ErrorLoadingException(
@@ -93,15 +125,29 @@ class KKPhimProvider : MainAPI() {
         val slug = movie.text("slug").orEmpty()
         val title = movie.text("name") ?: "Không rõ tên"
         val type = if (movie.text("type") == "single") TvType.Movie else TvType.TvSeries
-        return newMovieSearchResponse(title, "$mainUrl/phim/${encode(slug)}", type) {
-            posterUrl = imageUrl(movie.text("poster_url") ?: movie.text("thumb_url"))
-            this.year = movie.optInt("year").takeIf { it > 0 }
+        val url = "$mainUrl/phim/${encode(slug)}"
+        return if (type == TvType.Movie) {
+            newMovieSearchResponse(title, url, type) {
+                posterUrl = imageUrl(movie.text("poster_url") ?: movie.text("thumb_url"))
+                year = movie.optInt("year").takeIf { it > 0 }
+            }
+        } else {
+            newTvSeriesSearchResponse(title, url, type) {
+                posterUrl = imageUrl(movie.text("poster_url") ?: movie.text("thumb_url"))
+                year = movie.optInt("year").takeIf { it > 0 }
+            }
         }
     }
 
     private suspend fun htmlHomePage(page: Int, request: MainPageRequest): HomePageResponse {
-        val listSlug = if (request.data == "new") "phim-moi" else request.data
-        val siteUrl = "https://img.phimapi.com/danh-sach/$listSlug?page=$page"
+        val language = request.data.takeIf { it.startsWith(LANGUAGE_ROUTE_PREFIX) }
+            ?.substringAfter(LANGUAGE_ROUTE_PREFIX)
+        val siteUrl = if (language != null) {
+            "https://img.phimapi.com/?sort_lang=${encode(language)}&page=$page"
+        } else {
+            val listSlug = if (request.data == "new") "phim-moi" else request.data
+            "https://img.phimapi.com/danh-sach/$listSlug?page=$page"
+        }
         val response = app.get(
             siteUrl,
             headers = apiHeaders,
@@ -134,13 +180,16 @@ class KKPhimProvider : MainAPI() {
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val root = try {
-            if (request.data == "new") {
-                json(
+            when {
+                request.data == "new" -> json(
                     "$mainUrl/danh-sach/phim-moi-cap-nhat?page=$page",
                     "$mainUrl/v1/api/danh-sach?page=$page&limit=24"
                 )
-            } else {
-                json("$mainUrl/v1/api/danh-sach/${request.data}?page=$page&limit=24")
+                request.data.startsWith(LANGUAGE_ROUTE_PREFIX) -> {
+                    val language = request.data.substringAfter(LANGUAGE_ROUTE_PREFIX)
+                    json("$mainUrl/v1/api/danh-sach?page=$page&limit=24&sort_lang=${encode(language)}")
+                }
+                else -> json("$mainUrl/v1/api/danh-sach/${request.data}?page=$page&limit=24")
             }
         } catch (_: ErrorLoadingException) {
             return htmlHomePage(page, request)
@@ -176,43 +225,36 @@ class KKPhimProvider : MainAPI() {
     override suspend fun load(url: String) = run {
         val slug = java.net.URLDecoder.decode(url.substringAfterLast('/'), Charsets.UTF_8.name())
         val root = json(
-            "$mainUrl/phim/${encode(slug)}",
-            "$mainUrl/v1/api/phim/${encode(slug)}"
+            "$mainUrl/v1/api/phim/${encode(slug)}",
+            "$mainUrl/phim/${encode(slug)}"
         )
-        val responseData = dataObject(root)
-        val movie = responseData.optJSONObject("item")
-            ?: root.optJSONObject("movie")
-            ?: root.optJSONObject("item")
-            ?: return@run null
+        val detail = KKPhimDetailParser.parse(root) ?: return@run null
+        buildLoadResponse(url, slug, detail)
+    }
+
+    internal suspend fun buildLoadResponse(
+        url: String,
+        slug: String,
+        detail: KKPhimDetail,
+    ): LoadResponse {
+        val movie = detail.movie
         val mediaId = movie.text("_id") ?: slug
-        val servers = movie.optJSONArray("episodes")
-            ?: responseData.optJSONArray("episodes")
-            ?: root.optJSONArray("episodes")
-            ?: JSONArray()
         val seasonNames = mutableListOf<SeasonData>()
-        val episodes = servers.objects().flatMapIndexed { serverIndex, server ->
+        val episodes = detail.servers.flatMapIndexed { serverIndex, server ->
             val season = serverIndex + 1
-            val serverName = server.text("server_name") ?: "Máy chủ $season"
+            val serverName = server.name
             seasonNames += SeasonData(season, serverName, null)
-            (server.optJSONArray("server_data") ?: JSONArray()).objects().mapIndexedNotNull { episodeIndex, row ->
-                val m3u8 = row.text("link_m3u8")
-                val embed = row.text("link_embed")
-                if (m3u8 == null && embed == null) return@mapIndexedNotNull null
-                val episodeName = row.text("name") ?: "Tập ${episodeIndex + 1}"
-                val episodeId = row.text("slug") ?: "$season-${episodeIndex + 1}"
-                val legacyChannelId = listOf("kkphim", slug, episodeId, serverName)
-                    .joinToString(":") { encode(it).replace("+", "%20") }
-                val payload = JSONObject()
-                    .put("schemaVersion", 2)
-                    .put("providerId", name)
-                    .put("mediaId", mediaId)
-                    .put("episodeId", episodeId)
-                    .put("legacyChannelId", legacyChannelId)
-                    .put("dubStatus", normalizeServer(serverName))
-                    .put("serverName", serverName)
-                    .put("streamUrl", m3u8 ?: "")
-                    .put("embedUrl", embed ?: "")
-                    .toString()
+            server.episodes.mapIndexed { episodeIndex, episodeData ->
+                val episodeName = episodeData.name ?: "Tập ${episodeIndex + 1}"
+                val episodeId = episodeData.id ?: "$season-${episodeIndex + 1}"
+                val payload = streamPayload(
+                    slug = slug,
+                    mediaId = mediaId,
+                    episodeId = episodeId,
+                    serverName = serverName,
+                    streamUrl = episodeData.streamUrl,
+                    embedUrl = episodeData.embedUrl,
+                ).toString()
                 newEpisode(payload) {
                     name = episodeName
                     this.season = season
@@ -222,19 +264,73 @@ class KKPhimProvider : MainAPI() {
             }
         }
         val title = movie.text("name") ?: "Không rõ tên"
-        val type = if (movie.text("type") == "single") TvType.Movie else TvType.TvSeries
-        newTvSeriesLoadResponse(title, url, type, episodes) {
-            posterUrl = imageUrl(movie.text("poster_url") ?: movie.text("thumb_url"))
-            backgroundPosterUrl = imageUrl(movie.text("thumb_url") ?: movie.text("poster_url"))
-            plot = movie.text("content")
-            year = movie.optInt("year").takeIf { it > 0 }
-            tags = movie.optJSONArray("category")?.objects()?.mapNotNull { it.text("name") }
-            actors = movie.optJSONArray("actor")?.let { array ->
-                (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
-            }?.map { com.lagradost.cloudstream3.ActorData(com.lagradost.cloudstream3.Actor(it)) }
-            this.seasonNames = seasonNames
-            uniqueUrl = "$mainUrl/phim/$slug"
+        return if (detail.isSeries) {
+            newTvSeriesLoadResponse(title, url, TvType.TvSeries, episodes) {
+                applyMovieMetadata(this, movie, slug)
+                this.seasonNames = seasonNames
+            }
+        } else {
+            val streams = JSONArray()
+            detail.servers.forEach { server ->
+                server.episodes.forEachIndexed { episodeIndex, episodeData ->
+                    streams.put(
+                        streamPayload(
+                            slug = slug,
+                            mediaId = mediaId,
+                            episodeId = episodeData.id ?: "movie-${episodeIndex + 1}",
+                            serverName = server.name,
+                            streamUrl = episodeData.streamUrl,
+                            embedUrl = episodeData.embedUrl,
+                        )
+                    )
+                }
+            }
+            val payload = JSONObject()
+                .put("schemaVersion", 2)
+                .put("providerId", HsBuiltInProviderIdentity.KKPHIM)
+                .put("mediaId", mediaId)
+                .put("settingsId", slug)
+                .put("streams", streams)
+                .toString()
+            newMovieLoadResponse(title, url, TvType.Movie, payload) {
+                applyMovieMetadata(this, movie, slug)
+            }
         }
+    }
+
+    private fun streamPayload(
+        slug: String,
+        mediaId: String,
+        episodeId: String,
+        serverName: String,
+        streamUrl: String?,
+        embedUrl: String?,
+    ): JSONObject {
+        val legacyChannelId = listOf("kkphim", slug, episodeId, serverName)
+            .joinToString(":") { encode(it).replace("+", "%20") }
+        return JSONObject()
+            .put("schemaVersion", 2)
+            .put("providerId", HsBuiltInProviderIdentity.KKPHIM)
+            .put("mediaId", mediaId)
+            .put("settingsId", slug)
+            .put("episodeId", episodeId)
+            .put("legacyChannelId", legacyChannelId)
+            .put("dubStatus", normalizeServer(serverName))
+            .put("serverName", serverName)
+            .put("streamUrl", streamUrl.orEmpty())
+            .put("embedUrl", embedUrl.orEmpty())
+    }
+
+    private fun applyMovieMetadata(response: LoadResponse, movie: JSONObject, slug: String) {
+        response.posterUrl = imageUrl(movie.text("poster_url") ?: movie.text("thumb_url"))
+        response.backgroundPosterUrl = imageUrl(movie.text("thumb_url") ?: movie.text("poster_url"))
+        response.plot = movie.text("content")
+        response.year = movie.optInt("year").takeIf { it > 0 }
+        response.tags = movie.optJSONArray("category")?.objects()?.mapNotNull { it.text("name") }
+        response.actors = movie.optJSONArray("actor")?.let { array ->
+            (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+        }?.map { com.lagradost.cloudstream3.ActorData(com.lagradost.cloudstream3.Actor(it)) }
+        response.uniqueUrl = "$mainUrl/phim/$slug"
     }
 
     override suspend fun loadLinks(
@@ -244,18 +340,25 @@ class KKPhimProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit
     ): Boolean {
         val payload = JSONObject(data)
-        val direct = payload.optString("streamUrl")
-        val embed = payload.optString("embedUrl")
-        val serverName = payload.optString("serverName", name)
-        if (direct.isNotBlank()) {
-            callback(newExtractorLink(name, serverName, direct, inferType(direct)) {
-                quality = if (BuildConfig.Q10_LITE) 720 else 1080
-                referer = "https://www.kkphim.com/"
-                headers = mapOf("User-Agent" to "Mozilla/5.0 (Android; HS Stream)")
-            })
-            return true
+        val streams = payload.optJSONArray("streams")?.objects() ?: listOf(payload)
+        var loaded = false
+        streams.forEach { stream ->
+            val direct = stream.optString("streamUrl")
+            val embed = stream.optString("embedUrl")
+            val serverName = stream.optString("serverName", name)
+            if (direct.isNotBlank()) {
+                callback(newExtractorLink(name, serverName, direct, inferType(direct)) {
+                    quality = if (BuildConfig.Q10_LITE) 720 else 1080
+                    referer = "https://www.kkphim.com/"
+                    headers = mapOf("User-Agent" to "Mozilla/5.0 (Android; HS Stream)")
+                })
+                loaded = true
+            }
+            if (embed.isNotBlank()) {
+                loaded = loadExtractor(embed, mainUrl, subtitleCallback, callback) || loaded
+            }
         }
-        return embed.isNotBlank() && loadExtractor(embed, mainUrl, subtitleCallback, callback)
+        return loaded
     }
 
     private fun normalizeServer(server: String): String {
@@ -275,5 +378,7 @@ class KKPhimProvider : MainAPI() {
 
     private companion object {
         const val TAG = "KKPhimProvider"
+        const val FALLBACK_HEDGE_DELAY_MS = 350L
+        const val LANGUAGE_ROUTE_PREFIX = "lang:"
     }
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Unit-test/debug builds skip Google Services because the checked-in config only declares the release package. -->
+    <string name="default_web_client_id" translatable="false">848213767254-c6s8f65i6b56nu9b1v12dtqhf14fi5ub.apps.googleusercontent.com</string>
+</resources>

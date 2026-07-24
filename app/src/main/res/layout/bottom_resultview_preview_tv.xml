@@ -167,7 +167,7 @@
                 android:layout_marginBottom="10dp"
                 android:layout_weight="1"
                 android:nextFocusUp="@id/resultview_preview_favorite"
-                android:nextFocusDown="@id/resultview_preview_more_info"
+                android:nextFocusDown="@id/resultview_preview_skip_intro"
 
                 app:icon="@drawable/ic_baseline_bookmark_24"
                 tools:text="Bookmark">
@@ -176,11 +176,31 @@
             </com.google.android.material.button.MaterialButton>
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/resultview_preview_skip_intro"
+                style="@style/BlackButton"
+                android:layout_width="match_parent"
+                android:layout_marginBottom="10dp"
+                android:layout_weight="1"
+                android:nextFocusUp="@id/resultview_preview_bookmark"
+                android:nextFocusDown="@id/resultview_preview_skip_ad"
+                android:text="@string/hs_skip_intro" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/resultview_preview_skip_ad"
+                style="@style/BlackButton"
+                android:layout_width="match_parent"
+                android:layout_marginBottom="10dp"
+                android:layout_weight="1"
+                android:nextFocusUp="@id/resultview_preview_skip_intro"
+                android:nextFocusDown="@id/resultview_preview_more_info"
+                android:text="@string/hs_skip_ad" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/resultview_preview_more_info"
                 style="@style/WhiteButton"
                 android:layout_width="match_parent"
                 android:layout_weight="1"
-                android:nextFocusUp="@id/resultview_preview_bookmark"
+                android:nextFocusUp="@id/resultview_preview_skip_ad"
                 android:text="@string/home_more_info"
                 app:icon="@drawable/ic_baseline_open_in_new_24" />
         </LinearLayout>

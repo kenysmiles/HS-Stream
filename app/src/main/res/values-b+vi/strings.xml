@@ -728,6 +728,8 @@
     <string name="show_cast_in_details">Hiển thị bảng dàn diễn viên</string>
     <string name="video_info">Thông tin video</string>
     <string name="extra_brightness_settings">Độ sáng bổ sung</string>
+    <string name="show_player_clock">Hiển thị đồng hồ</string>
+    <string name="show_player_clock_des">Hiển thị giờ hiện tại ở góc phải phía trên khi xem video</string>
     <string name="source_name">Tên nguồn</string>
     <string name="download_queue">Hàng đợi tải xuống</string>
     <string name="queue_empty_message">Không có tải xuống đang chờ nào.</string>

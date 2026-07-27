@@ -5,9 +5,13 @@ import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.hs.auth.HsAuthManager
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 
 /**
@@ -15,11 +19,58 @@ import kotlin.coroutines.resume
  * Paired devices use a random local device id + secret and can only call the restricted RPCs.
  */
 object HsSupabaseClient {
+    private val movieEpisodeTextMutex = Mutex()
+    private val movieEpisodeTextCache = ConcurrentHashMap<String, MovieEpisodeTextCache>()
+
     val isConfigured: Boolean
         get() = BuildConfig.SUPABASE_URL.isNotBlank() &&
             BuildConfig.SUPABASE_PUBLISHABLE_KEY.isNotBlank()
 
     fun signedInOwnerUid(): String? = HsAuthManager.currentSignedInAccountUid()
+
+    suspend fun fetchProviderDomains(providerId: String): List<String> = runCatching {
+        val headers = publicHeaders() ?: return@runCatching emptyList()
+        val encodedProviderId = URLEncoder.encode(providerId, Charsets.UTF_8.name())
+        val response = app.get(
+            "${BuildConfig.SUPABASE_URL}/rest/v1/hs_provider_domains" +
+                "?provider_id=eq.$encodedProviderId&select=domains&limit=1",
+            headers = headers + mapOf("Accept" to "application/json"),
+            timeout = 5,
+        )
+        if (!response.isSuccessful) return@runCatching emptyList()
+        val domains = JSONArray(response.text)
+            .optJSONObject(0)
+            ?.optJSONArray("domains")
+            ?: return@runCatching emptyList()
+        buildList {
+            repeat(domains.length()) { index ->
+                domains.optString(index).takeIf(String::isNotBlank)?.let(::add)
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun fetchMovieEpisodeTexts(source: String): Map<String, String> {
+        val normalizedSource = source.trim().lowercase()
+        if (normalizedSource.isBlank()) return emptyMap()
+        val now = System.currentTimeMillis()
+        movieEpisodeTextCache[normalizedSource]
+            ?.takeIf { now - it.cachedAtMs < MOVIE_EPISODE_TEXT_TTL_MS }
+            ?.let { return it.values }
+
+        return movieEpisodeTextMutex.withLock {
+            val lockedNow = System.currentTimeMillis()
+            movieEpisodeTextCache[normalizedSource]
+                ?.takeIf { lockedNow - it.cachedAtMs < MOVIE_EPISODE_TEXT_TTL_MS }
+                ?.let { return@withLock it.values }
+
+            val values = fetchMovieEpisodeTextsFromApi(normalizedSource)
+            movieEpisodeTextCache[normalizedSource] = MovieEpisodeTextCache(
+                values = values,
+                cachedAtMs = lockedNow,
+            )
+            values
+        }
+    }
 
     suspend fun createPairingCode(deviceId: String, deviceSecret: String): Result<String> =
         rpc(
@@ -191,6 +242,35 @@ object HsSupabaseClient {
         response.text
     }
 
+    private suspend fun fetchMovieEpisodeTextsFromApi(source: String): Map<String, String> =
+        runCatching {
+            val headers = publicHeaders() ?: return@runCatching emptyMap()
+            val encodedSource = URLEncoder.encode(source, Charsets.UTF_8.name())
+            val response = app.get(
+                "${BuildConfig.SUPABASE_URL}/rest/v1/movies" +
+                    "?source=eq.$encodedSource" +
+                    "&ep_text=not.is.null" +
+                    "&select=title,ep_text" +
+                    "&order=updated_at.desc.nullslast" +
+                    "&limit=1000",
+                headers = headers + mapOf("Accept" to "application/json"),
+                timeout = 7,
+            )
+            if (!response.isSuccessful) return@runCatching emptyMap()
+
+            val rows = JSONArray(response.text)
+            buildMap {
+                repeat(rows.length()) { index ->
+                    val row = rows.optJSONObject(index) ?: return@repeat
+                    val title = row.optString("title").trim()
+                    val episodeText = row.optString("ep_text").trim()
+                    if (title.isNotBlank() && episodeText.isNotBlank()) {
+                        putIfAbsent(title, episodeText)
+                    }
+                }
+            }
+        }.getOrDefault(emptyMap())
+
     private fun publicHeaders(): Map<String, String>? {
         if (!isConfigured) return null
         return mapOf("apikey" to BuildConfig.SUPABASE_PUBLISHABLE_KEY)
@@ -230,4 +310,10 @@ object HsSupabaseClient {
         }
     }.getOrNull()
 
+    private data class MovieEpisodeTextCache(
+        val values: Map<String, String>,
+        val cachedAtMs: Long,
+    )
+
+    private const val MOVIE_EPISODE_TEXT_TTL_MS = 15 * 60 * 1_000L
 }

@@ -4,6 +4,9 @@ HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f5
 
 ## 2.0.2
 
+- sửa YANHH3D đổi tên miền: mặc định dùng `.love`, tự kiểm tra/chuyển miền, nhận cấu hình công khai từ Supabase và viết lại URL `.ac` cũ;
+- hiển thị nhãn tập trên poster YANHH3D từ `movies.ep_text`, có đối chiếu tiêu đề không dấu và cache dữ liệu Supabase;
+- thêm tùy chọn bật/tắt đồng hồ góc phải trong cài đặt trình phát, dùng `TextClock` không nhận focus/click;
 - sửa KKPHIM theo endpoint chính thức, chặn phản hồi không phải JSON và tự dùng trang danh sách dự phòng khi API lỗi;
 - thêm danh mục KKPHIM thuyết minh/lồng tiếng và tách định danh lịch sử của hai nguồn tích hợp;
 - giải mã URL HLS/MP4 thật từ trang player bọc của YANHH3D;

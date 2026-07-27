@@ -59,6 +59,76 @@ class YanHH3DHtmlParserTest {
         assertEquals(listOf("https://scontent.example/video.mp4?token=fresh"), sources)
     }
 
+    @Test
+    fun `rewrites saved urls from an old domain to the active domain`() {
+        val rewritten = YanHH3DDomainResolver.rewriteToActiveDomain(
+            "https://yanhh3d.ac/thon-phe-tinh-khong/tap-233?server=2",
+            "https://yanhh3d.love",
+        )
+
+        assertEquals(
+            "https://yanhh3d.love/thon-phe-tinh-khong/tap-233?server=2",
+            rewritten,
+        )
+    }
+
+    @Test
+    fun `does not rewrite external player urls`() {
+        val playerUrl = "https://cdn.example/video.m3u8?token=fresh"
+
+        assertEquals(
+            playerUrl,
+            YanHH3DDomainResolver.rewriteToActiveDomain(
+                playerUrl,
+                "https://yanhh3d.love",
+            ),
+        )
+    }
+
+    @Test
+    fun `normalizes a redirected page url to its origin`() {
+        assertEquals(
+            "https://yanhh3d.love",
+            YanHH3DDomainResolver.originOf(
+                "https://yanhh3d.love/moi-cap-nhat?page=1",
+            ),
+        )
+    }
+
+    @Test
+    fun `uses Supabase episode text for a matching catalog title`() {
+        val item = YanHH3DHtmlParser.CatalogItem(
+            title = "Tiên Nghịch",
+            url = "$BASE_URL/tien-nghich",
+            posterUrl = null,
+            badge = "Tập mới",
+        )
+
+        val result = YanHH3DEpisodeText.apply(
+            items = listOf(item),
+            valuesByTitle = mapOf("TIEN NGHICH" to "151/180 [4K]"),
+        )
+
+        assertEquals("151/180 [4K]", result.single().badge)
+    }
+
+    @Test
+    fun `keeps website badge when Supabase has no matching movie`() {
+        val item = YanHH3DHtmlParser.CatalogItem(
+            title = "Phim Chưa Đồng Bộ",
+            url = "$BASE_URL/phim-chua-dong-bo",
+            posterUrl = null,
+            badge = "Tập 12",
+        )
+
+        val result = YanHH3DEpisodeText.apply(
+            items = listOf(item),
+            valuesByTitle = mapOf("Tiên Nghịch" to "151/180 [4K]"),
+        )
+
+        assertEquals("Tập 12", result.single().badge)
+    }
+
     private companion object {
         const val BASE_URL = "https://yanhh3d.ac"
 

@@ -92,6 +92,31 @@
         </FrameLayout>
     </FrameLayout>
 
+    <TextClock
+        android:id="@+id/player_clock"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:layout_marginEnd="24dp"
+        android:background="@drawable/player_clock_background"
+        android:clickable="false"
+        android:focusable="false"
+        android:format12Hour="h:mm a"
+        android:format24Hour="HH:mm"
+        android:importantForAccessibility="no"
+        android:paddingStart="12dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="6dp"
+        android:textColor="@android:color/white"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        tools:text="21:30"
+        tools:visibility="visible" />
+
    <!-- <FrameLayout
         android:id="@+id/player_torrent_info"
         android:layout_width="match_parent"

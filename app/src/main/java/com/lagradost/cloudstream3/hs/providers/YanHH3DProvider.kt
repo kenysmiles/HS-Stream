@@ -16,6 +16,7 @@ import com.lagradost.cloudstream3.newEpisode
 import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.newTvSeriesLoadResponse
+import com.lagradost.cloudstream3.hs.supabase.HsSupabaseClient
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.loadExtractor
@@ -26,7 +27,7 @@ import java.net.URLEncoder
 
 class YanHH3DProvider : MainAPI() {
     override var name = "YANHH3D"
-    override var mainUrl = "https://yanhh3d.ac"
+    override var mainUrl = YanHH3DDomainResolver.DEFAULT_DOMAIN
     override var lang = "vi"
     override val hasMainPage = true
     override val hasQuickSearch = true
@@ -39,19 +40,32 @@ class YanHH3DProvider : MainAPI() {
     override val loadTimeoutMs = 30_000L
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
-        val url = "$mainUrl/${request.data}?page=${page.coerceAtLeast(1)}"
-        val parsed = YanHH3DHtmlParser.parseCatalog(app.get(url).text, mainUrl)
+        val sitePage = requestPage(
+            urlForDomain = { domain ->
+                "$domain/${request.data}?page=${page.coerceAtLeast(1)}"
+            },
+            isValid = { html, domain ->
+                YanHH3DHtmlParser.parseCatalog(html, domain).items.isNotEmpty()
+            },
+        )
+        val parsed = YanHH3DHtmlParser.parseCatalog(sitePage.html, sitePage.origin)
+        val items = addEpisodeTexts(parsed.items)
         return newHomePageResponse(
-            listOf(HomePageList(request.name, parsed.items.map(::toSearchResponse))),
+            listOf(HomePageList(request.name, items.map(::toSearchResponse))),
             hasNext = parsed.hasNext,
         )
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
         val encodedQuery = URLEncoder.encode(query.trim(), Charsets.UTF_8.name())
-        val url = "$mainUrl/search?keysearch=$encodedQuery&page=${page.coerceAtLeast(1)}"
-        val parsed = YanHH3DHtmlParser.parseCatalog(app.get(url).text, mainUrl)
-        return newSearchResponseList(parsed.items.map(::toSearchResponse), parsed.hasNext)
+        val sitePage = requestPage(
+            urlForDomain = { domain ->
+                "$domain/search?keysearch=$encodedQuery&page=${page.coerceAtLeast(1)}"
+            },
+        )
+        val parsed = YanHH3DHtmlParser.parseCatalog(sitePage.html, sitePage.origin)
+        val items = addEpisodeTexts(parsed.items)
+        return newSearchResponseList(items.map(::toSearchResponse), parsed.hasNext)
     }
 
     override suspend fun search(query: String): List<SearchResponse> = search(query, 1).items
@@ -59,11 +73,28 @@ class YanHH3DProvider : MainAPI() {
     override suspend fun quickSearch(query: String): List<SearchResponse> = search(query, 1).items
 
     override suspend fun load(url: String) = run {
-        val details = YanHH3DHtmlParser.parseDetails(app.get(url).text, mainUrl)
-        if (details.title.isBlank()) return@run null
+        val detailPage = runCatching {
+            requestPage(
+                urlForDomain = { domain ->
+                    YanHH3DDomainResolver.rewriteToActiveDomain(url, domain)
+                },
+                isValid = { html, domain ->
+                    YanHH3DHtmlParser.parseDetails(html, domain).title.isNotBlank()
+                },
+            )
+        }.getOrNull() ?: return@run null
+        val details = YanHH3DHtmlParser.parseDetails(detailPage.html, detailPage.origin)
 
         val episodePage = details.watchUrl?.let { watchUrl ->
-            YanHH3DHtmlParser.parseEpisodePage(app.get(watchUrl).text, mainUrl)
+            val response = requestPage(
+                urlForDomain = { domain ->
+                    YanHH3DDomainResolver.rewriteToActiveDomain(watchUrl, domain)
+                },
+                refererForDomain = { domain ->
+                    YanHH3DDomainResolver.rewriteToActiveDomain(detailPage.url, domain)
+                },
+            )
+            YanHH3DHtmlParser.parseEpisodePage(response.html, response.origin)
         }
         val mediaId = url.substringBefore('?').trimEnd('/').substringAfterLast('/')
         val episodes = episodePage.orEmptyEpisodes().map { item ->
@@ -74,7 +105,7 @@ class YanHH3DProvider : MainAPI() {
                 .put("episodeId", item.url.substringBefore('?').trimEnd('/').substringAfterLast('/'))
                 .put("dubStatus", normalizeGroup(item.group))
                 .put("url", item.url)
-                .put("referer", url)
+                .put("referer", detailPage.url)
                 .put("group", item.group)
                 .toString()
             newEpisode(payload) {
@@ -84,7 +115,7 @@ class YanHH3DProvider : MainAPI() {
             }
         }
 
-        newTvSeriesLoadResponse(details.title, url, TvType.Anime, episodes) {
+        newTvSeriesLoadResponse(details.title, detailPage.url, TvType.Anime, episodes) {
             posterUrl = details.posterUrl
             backgroundPosterUrl = details.posterUrl
             plot = details.plot
@@ -98,9 +129,24 @@ class YanHH3DProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val payload = JSONObject(data)
-        val episodeUrl = payload.getString("url")
-        val referer = payload.optString("referer").ifBlank { mainUrl }
-        val page = YanHH3DHtmlParser.parseEpisodePage(app.get(episodeUrl, referer = referer).text, mainUrl)
+        val savedEpisodeUrl = payload.getString("url")
+        val savedReferer = payload.optString("referer")
+        val sitePage = requestPage(
+            urlForDomain = { domain ->
+                YanHH3DDomainResolver.rewriteToActiveDomain(savedEpisodeUrl, domain)
+            },
+            refererForDomain = { domain ->
+                YanHH3DDomainResolver.rewriteToActiveDomain(
+                    savedReferer.ifBlank { domain },
+                    domain,
+                )
+            },
+            isValid = { html, domain ->
+                YanHH3DHtmlParser.parseEpisodePage(html, domain).sources.isNotEmpty()
+            },
+        )
+        val episodeUrl = sitePage.url
+        val page = YanHH3DHtmlParser.parseEpisodePage(sitePage.html, sitePage.origin)
         var loaded = false
 
         page.sources.forEach { source ->
@@ -137,10 +183,62 @@ class YanHH3DProvider : MainAPI() {
         return loaded
     }
 
+    private suspend fun requestPage(
+        urlForDomain: (String) -> String,
+        refererForDomain: ((String) -> String)? = null,
+        isValid: (String, String) -> Boolean = { html, _ -> html.isNotBlank() },
+    ): SitePage = withResolvedDomain { domain ->
+        val requestedUrl = urlForDomain(domain)
+        val response = app.get(
+            requestedUrl,
+            headers = mapOf(
+                "User-Agent" to USER_AGENT,
+                "Accept" to "text/html,application/xhtml+xml",
+            ),
+            referer = refererForDomain?.invoke(domain),
+            allowRedirects = true,
+            timeout = 12,
+        )
+        check(response.isSuccessful) {
+            "YANHH3D returned HTTP ${response.okhttpResponse.code}"
+        }
+        val finalUrl = response.okhttpResponse.request.url.toString()
+        val finalOrigin = YanHH3DDomainResolver.originOf(finalUrl) ?: domain
+        check(isValid(response.text, finalOrigin)) {
+            "YANHH3D response did not contain the expected page"
+        }
+        YanHH3DDomainResolver.remember(finalOrigin)
+        mainUrl = finalOrigin
+        SitePage(response.text, finalUrl, finalOrigin)
+    }
+
+    private suspend fun <T> withResolvedDomain(block: suspend (String) -> T): T {
+        var lastError: Throwable? = null
+        repeat(DOMAIN_RETRY_COUNT) { attempt ->
+            val domain = YanHH3DDomainResolver.resolve(force = attempt > 0)
+            mainUrl = domain
+            val result = runCatching { block(domain) }
+            result.getOrNull()?.let { return it }
+            lastError = result.exceptionOrNull()
+            YanHH3DDomainResolver.invalidate(domain)
+        }
+        throw lastError ?: IllegalStateException("Không tìm được tên miền YANHH3D đang hoạt động")
+    }
+
     private fun toSearchResponse(item: YanHH3DHtmlParser.CatalogItem): SearchResponse =
         newAnimeSearchResponse(item.title, item.url, TvType.Anime) {
             posterUrl = item.posterUrl
+            episodeText = item.badge
         }
+
+    private suspend fun addEpisodeTexts(
+        items: List<YanHH3DHtmlParser.CatalogItem>,
+    ): List<YanHH3DHtmlParser.CatalogItem> {
+        if (items.isEmpty()) return items
+        val episodeTexts =
+            HsSupabaseClient.fetchMovieEpisodeTexts(HsBuiltInProviderIdentity.YANHH3D)
+        return YanHH3DEpisodeText.apply(items, episodeTexts)
+    }
 
     private fun YanHH3DHtmlParser.EpisodePage?.orEmptyEpisodes(): List<YanHH3DHtmlParser.EpisodeItem> =
         this?.episodes.orEmpty()
@@ -187,7 +285,14 @@ class YanHH3DProvider : MainAPI() {
         URI(url).host?.endsWith("fbcdn.cloud", ignoreCase = true) == true
     }.getOrDefault(false)
 
+    private data class SitePage(
+        val html: String,
+        val url: String,
+        val origin: String,
+    )
+
     private companion object {
+        const val DOMAIN_RETRY_COUNT = 2
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/124 Mobile Safari/537.36"
     }
 }

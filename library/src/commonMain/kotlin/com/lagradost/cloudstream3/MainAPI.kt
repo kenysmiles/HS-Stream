@@ -1524,7 +1524,13 @@ constructor(
     override var quality: SearchQuality? = null,
     override var posterHeaders: Map<String, String>? = null,
     override var score: Score? = null,
-) : SearchResponse
+) : SearchResponse {
+    /**
+     * Optional provider-supplied episode/status label displayed over the poster.
+     * Kept outside the primary constructor to preserve the plugin-facing constructor ABI.
+     */
+    var episodeText: String? = null
+}
 
 fun AnimeSearchResponse.addDubStatus(status: DubStatus, episodes: Int? = null) {
     this.dubStatus = dubStatus?.also { it.add(status) } ?: mutableSetOf(status)

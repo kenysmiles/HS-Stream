@@ -43,6 +43,22 @@ class HsRequestedFixesRegressionTest {
         assertTrue(background.contains("#00000000"))
     }
 
+    @Test
+    fun `player clock is opt in and never captures playback controls`() {
+        val resourceRoot = resourceRoot()
+        val settings = File(resourceRoot, "xml/settings_player.xml").readText()
+        assertTrue(settings.contains("@string/show_player_clock_key"))
+        assertTrue(settings.contains("android:defaultValue=\"false\""))
+
+        listOf("fragment_player.xml", "fragment_player_tv.xml").forEach { name ->
+            val layout = File(resourceRoot, "layout/$name").readText()
+            assertTrue("$name must contain the system TextClock", layout.contains("<TextClock"))
+            assertTrue("$name clock must not take focus", layout.contains("android:focusable=\"false\""))
+            assertTrue("$name clock must not intercept clicks", layout.contains("android:clickable=\"false\""))
+            assertTrue("$name clock must be disabled by default", layout.contains("android:visibility=\"gone\""))
+        }
+    }
+
     private fun resourceRoot(): File = sequenceOf(
         File(System.getProperty("user.dir"), "app/src/main/res"),
         File(System.getProperty("user.dir"), "src/main/res"),

@@ -268,6 +268,14 @@ object SearchResultBuilder {
             }
 
             is AnimeSearchResponse -> {
+                card.episodeText
+                    ?.trim()
+                    ?.takeIf(String::isNotBlank)
+                    ?.let { text ->
+                        episodeText?.text = text
+                        episodeText?.isVisible = showEpisodeText
+                    }
+
                 val dubStatus = card.dubStatus
                 if (!dubStatus.isNullOrEmpty()) {
                     if (dubStatus.contains(DubStatus.Dubbed)) {

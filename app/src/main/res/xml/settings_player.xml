@@ -40,6 +40,12 @@
             android:icon="@drawable/ic_baseline_text_format_24"
             android:key="@string/hide_player_control_names_key"
             android:title="@string/hide_player_control_names" />
+        <SwitchPreference
+            android:defaultValue="false"
+            android:icon="@drawable/ic_baseline_access_time_24"
+            android:key="@string/show_player_clock_key"
+            android:summary="@string/show_player_clock_des"
+            android:title="@string/show_player_clock" />
     </PreferenceCategory>
 
     <PreferenceCategory android:title="@string/pref_category_subtitles">

@@ -24,6 +24,7 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.AlphaAnimation
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
+import android.widget.TextClock
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.core.graphics.blue
@@ -1164,6 +1165,11 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                     ctx.getString(R.string.hide_player_control_names_key),
                     false
                 )
+                view.findViewById<TextClock>(R.id.player_clock)?.isVisible =
+                    settingsManager.getBoolean(
+                        ctx.getString(R.string.show_player_clock_key),
+                        false
+                    )
 
                 val profiles = QualityDataHelper.getProfiles()
                 val type = if (ctx.isUsingMobileData())

@@ -20,6 +20,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchQuality
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.syncproviders.AccountManager
 import com.lagradost.cloudstream3.syncproviders.SyncAPI
 import com.lagradost.cloudstream3.ui.WatchType
@@ -473,9 +474,12 @@ object DataStoreHelper {
         }
     }
 
-    fun deleteAllResumeStateIds() {
+    fun deleteAllResumeStateIds(deleteCloud: Boolean = true) {
         val folder = "$currentAccount/$RESULT_RESUME_WATCHING"
         removeKeys(folder)
+        if (deleteCloud) {
+            HsHistoryRepository.deleteAllHistory()
+        }
     }
 
     fun deleteBookmarkedData(id: Int?) {
@@ -554,6 +558,7 @@ object DataStoreHelper {
     fun removeLastWatched(parentId: Int?) {
         if (parentId == null) return
         removeKey("$currentAccount/$RESULT_RESUME_WATCHING", parentId.toString())
+        HsHistoryRepository.deleteHistoryByParentId(parentId)
     }
 
     fun getLastWatched(id: Int?): DownloadObjects.ResumeWatching? {

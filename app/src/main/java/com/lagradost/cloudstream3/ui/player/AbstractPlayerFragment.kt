@@ -132,6 +132,7 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
 
     override fun onDestroy() {
         playerHostView?.release()
+        HsHistoryRepository.flushToCloud()
         super.onDestroy()
     }
 
@@ -143,6 +144,7 @@ abstract class AbstractPlayerFragment<T : ViewBinding>(
 
     override fun onStop() {
         playerHostView?.onStop()
+        HsHistoryRepository.flushToCloud()
         super.onStop()
     }
 

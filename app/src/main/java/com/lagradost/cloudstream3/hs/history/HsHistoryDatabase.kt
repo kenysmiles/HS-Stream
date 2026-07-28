@@ -36,6 +36,18 @@ interface HsWatchHistoryDao {
 
     @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId AND stableKey LIKE '%|%|%|%'")
     suspend fun deleteOld4PartKeys(ownerId: String)
+
+    @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId AND stableKey = :key")
+    suspend fun deleteByStableKey(ownerId: String, key: String)
+
+    @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId AND parentId = :parentId")
+    suspend fun deleteByParentId(ownerId: String, parentId: Int)
+
+    @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId AND mediaId = :mediaId")
+    suspend fun deleteByMediaId(ownerId: String, mediaId: String)
+
+    @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId")
+    suspend fun deleteAll(ownerId: String)
 }
 
 @Database(entities = [HsWatchHistory::class], version = 2, exportSchema = true)

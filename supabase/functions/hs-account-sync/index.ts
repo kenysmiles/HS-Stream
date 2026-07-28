@@ -207,6 +207,35 @@ Deno.serve(async (request: Request) => {
       return response(200, { success: true });
     }
 
+    if (action === "history_delete") {
+      const stableKey = typeof body?.stable_key === "string" ? body.stable_key.trim() : null;
+      const parentId = nullableInteger(body?.parent_id);
+      const mediaId = typeof body?.media_id === "string" ? body.media_id.trim() : null;
+      const clearAll = body?.clear_all === true;
+
+      let query = `${supabaseUrl}/rest/v1/hs_watch_history?owner_id=eq.${encodeURIComponent(owner)}`;
+      if (clearAll) {
+        // Delete all history rows for this owner
+      } else if (stableKey) {
+        query += `&stable_key=eq.${encodeURIComponent(stableKey)}`;
+      } else if (parentId !== null) {
+        query += `&parent_id=eq.${parentId}`;
+      } else if (mediaId) {
+        query += `&media_id=eq.${encodeURIComponent(mediaId)}`;
+      } else {
+        return response(400, { message: "Thiếu điều kiện xóa lịch sử xem" });
+      }
+
+      const result = await fetch(query, {
+        method: "DELETE",
+        headers: serviceHeaders,
+      });
+      if (!result.ok) {
+        return response(502, { message: "Không xóa được lịch sử xem" });
+      }
+      return response(200, { success: true });
+    }
+
     if (action === "skip_fetch") {
       const movieId = requiredString(body?.movie_id, "Mã phim");
       const result = await fetch(

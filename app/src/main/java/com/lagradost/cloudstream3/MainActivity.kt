@@ -660,6 +660,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
     override fun onPause() {
         super.onPause()
+        HsHistoryRepository.flushToCloud()
 
         // Start any delayed updates
         if (ApkInstaller.delayedInstaller?.startInstallation() == true) {
@@ -673,6 +674,11 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         } catch (e: Exception) {
             logError(e)
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        HsHistoryRepository.flushToCloud()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =

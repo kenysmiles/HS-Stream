@@ -134,6 +134,21 @@ object HsSupabaseClient {
         action = "history_fetch",
     ).getOrNull()?.optJSONArray("rows")
 
+    suspend fun deleteHistory(
+        stableKey: String? = null,
+        parentId: Int? = null,
+        mediaId: String? = null,
+        clearAll: Boolean = false,
+    ): Boolean = accountSync(
+        action = "history_delete",
+        body = buildMap {
+            stableKey?.let { put("stable_key", it) }
+            parentId?.let { put("parent_id", it) }
+            mediaId?.let { put("media_id", it) }
+            if (clearAll) put("clear_all", true)
+        },
+    ).isSuccess
+
     suspend fun upsertHistoryForDevice(
         deviceId: String,
         deviceSecret: String,
@@ -145,6 +160,25 @@ object HsSupabaseClient {
             "p_device_secret" to deviceSecret,
             "p_row" to row,
         ),
+    ).isSuccess
+
+    suspend fun deleteHistoryForDevice(
+        deviceId: String,
+        deviceSecret: String,
+        stableKey: String? = null,
+        parentId: Int? = null,
+        mediaId: String? = null,
+        clearAll: Boolean = false,
+    ): Boolean = rpc(
+        function = "hs_device_delete_history",
+        body = buildMap {
+            put("p_device_id", deviceId)
+            put("p_device_secret", deviceSecret)
+            stableKey?.let { put("p_stable_key", it) }
+            parentId?.let { put("p_parent_id", it) }
+            mediaId?.let { put("p_media_id", it) }
+            if (clearAll) put("p_clear_all", true)
+        },
     ).isSuccess
 
     suspend fun fetchHistoryForDevice(deviceId: String, deviceSecret: String): JSONArray? =

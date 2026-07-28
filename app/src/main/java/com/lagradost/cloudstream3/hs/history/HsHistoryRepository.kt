@@ -30,10 +30,12 @@ object HsHistoryRepository {
     private const val ACTIVE_OWNER = "active_owner"
     private const val IMPORTED_DEFAULT_PREFIX = "imported_default_"
     private const val LOCAL_WRITE_INTERVAL_MS = 5_000L
+    private const val AUTO_FLUSH_INTERVAL_MS = 20_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ownerMutex = Mutex()
     private val lastLocalWrite = ConcurrentHashMap<String, Long>()
+    private var lastCloudFlush = 0L
     private lateinit var appContext: Context
     private lateinit var dao: HsWatchHistoryDao
     private val firestore by lazy { FirebaseFirestore.getInstance() }
@@ -58,14 +60,18 @@ object HsHistoryRepository {
     /** Every regular provider and installed plugin participates in account history. */
     fun handles(meta: ResultEpisode): Boolean = meta.apiName.isNotBlank()
 
-    fun record(meta: ResultEpisode, positionMs: Long, durationMs: Long) {
+    fun recordImmediate(meta: ResultEpisode, positionMs: Long, durationMs: Long) {
+        record(meta, positionMs, durationMs, forceImmediate = true)
+    }
+
+    fun record(meta: ResultEpisode, positionMs: Long, durationMs: Long, forceImmediate: Boolean = false) {
         if (!handles(meta) || !::dao.isInitialized || durationMs < 30_000L || positionMs !in 0..durationMs) return
         val ownerId = currentOwnerId()
         val identity = identity(meta)
         val writeKey = "$ownerId|${identity.stableKey}"
         val now = System.currentTimeMillis()
         val last = lastLocalWrite[writeKey] ?: 0L
-        if (now - last < LOCAL_WRITE_INTERVAL_MS) return
+        if (!forceImmediate && now - last < LOCAL_WRITE_INTERVAL_MS) return
         lastLocalWrite[writeKey] = now
 
         val payload = runCatching { JSONObject(meta.data) }.getOrNull()
@@ -96,7 +102,73 @@ object HsHistoryRepository {
             isCompleted = positionMs * 100L / durationMs >= 95L,
             dirty = true,
         )
-        scope.launch { dao.upsert(item) }
+        scope.launch {
+            dao.upsert(item)
+            if (forceImmediate || now - lastCloudFlush >= AUTO_FLUSH_INTERVAL_MS) {
+                lastCloudFlush = now
+                flushToCloud()
+            }
+        }
+    }
+
+    fun deleteHistoryByParentId(parentId: Int?) {
+        if (parentId == null || !::dao.isInitialized) return
+        val ownerId = currentOwnerId()
+        val supabaseOwner = HsSupabaseClient.signedInOwnerUid()
+        val device = HsAuthManager.currentPairingDeviceCredentials()
+        scope.launch {
+            dao.deleteByParentId(ownerId, parentId)
+            dao.deleteByParentId(DEFAULT_OWNER, parentId)
+            when {
+                supabaseOwner == ownerId -> HsSupabaseClient.deleteHistory(parentId = parentId)
+                device != null -> HsSupabaseClient.deleteHistoryForDevice(
+                    device.deviceId,
+                    device.deviceSecret,
+                    parentId = parentId,
+                )
+            }
+            rebuildResumeCache(ownerId)
+        }
+    }
+
+    fun deleteHistoryByStableKey(stableKey: String?) {
+        if (stableKey.isNullOrEmpty() || !::dao.isInitialized) return
+        val ownerId = currentOwnerId()
+        val supabaseOwner = HsSupabaseClient.signedInOwnerUid()
+        val device = HsAuthManager.currentPairingDeviceCredentials()
+        scope.launch {
+            dao.deleteByStableKey(ownerId, stableKey)
+            dao.deleteByStableKey(DEFAULT_OWNER, stableKey)
+            when {
+                supabaseOwner == ownerId -> HsSupabaseClient.deleteHistory(stableKey = stableKey)
+                device != null -> HsSupabaseClient.deleteHistoryForDevice(
+                    device.deviceId,
+                    device.deviceSecret,
+                    stableKey = stableKey,
+                )
+            }
+            rebuildResumeCache(ownerId)
+        }
+    }
+
+    fun deleteAllHistory() {
+        if (!::dao.isInitialized) return
+        val ownerId = currentOwnerId()
+        val supabaseOwner = HsSupabaseClient.signedInOwnerUid()
+        val device = HsAuthManager.currentPairingDeviceCredentials()
+        scope.launch {
+            dao.deleteAll(ownerId)
+            dao.deleteAll(DEFAULT_OWNER)
+            when {
+                supabaseOwner == ownerId -> HsSupabaseClient.deleteHistory(clearAll = true)
+                device != null -> HsSupabaseClient.deleteHistoryForDevice(
+                    device.deviceId,
+                    device.deviceSecret,
+                    clearAll = true,
+                )
+            }
+            rebuildResumeCache(ownerId)
+        }
     }
 
     fun resolveResume(meta: ResultEpisode, durationMs: Long, callback: (Long?) -> Unit) {
@@ -205,7 +277,7 @@ object HsHistoryRepository {
     }
 
     private suspend fun rebuildResumeCache(ownerId: String) {
-        DataStoreHelper.deleteAllResumeStateIds()
+        DataStoreHelper.deleteAllResumeStateIds(deleteCloud = false)
         dao.allAsc(ownerId)
             .asSequence()
             .filter { !it.isCompleted && it.positionMs > 0L && it.durationMs >= 30_000L }

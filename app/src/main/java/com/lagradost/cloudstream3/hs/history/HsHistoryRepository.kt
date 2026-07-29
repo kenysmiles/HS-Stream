@@ -229,8 +229,18 @@ object HsHistoryRepository {
                 if (rows == null) {
                     mergeFromFirestore(ownerId)
                 } else {
+                    val cloudKeys = HashSet<String>()
                     for (index in 0 until rows.length()) {
-                        rows.optJSONObject(index)?.toHistory(ownerId)?.let { mergeHistory(ownerId, it) }
+                        rows.optJSONObject(index)?.toHistory(ownerId)?.let { history ->
+                            cloudKeys.add(history.stableKey)
+                            mergeHistory(ownerId, history)
+                        }
+                    }
+                    // Remove local items that were deleted on Cloud from another device
+                    dao.all(ownerId).forEach { local ->
+                        if (!local.dirty && local.stableKey !in cloudKeys) {
+                            dao.deleteByStableKey(ownerId, local.stableKey)
+                        }
                     }
                     rebuildResumeCache(ownerId)
                     // Older HS Stream releases stored history in Firestore. Read it as well so
@@ -248,8 +258,18 @@ object HsHistoryRepository {
                     // Compatibility for devices paired by older Firestore-based releases.
                     mergeFromFirestore(ownerId)
                 } else {
+                    val cloudKeys = HashSet<String>()
                     for (index in 0 until rows.length()) {
-                        rows.optJSONObject(index)?.toHistory(ownerId)?.let { mergeHistory(ownerId, it) }
+                        rows.optJSONObject(index)?.toHistory(ownerId)?.let { history ->
+                            cloudKeys.add(history.stableKey)
+                            mergeHistory(ownerId, history)
+                        }
+                    }
+                    // Remove local items that were deleted on Cloud from another device
+                    dao.all(ownerId).forEach { local ->
+                        if (!local.dirty && local.stableKey !in cloudKeys) {
+                            dao.deleteByStableKey(ownerId, local.stableKey)
+                        }
                     }
                     rebuildResumeCache(ownerId)
                 }

@@ -6,6 +6,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.preference.PreferenceManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.viewbinding.ViewBinding
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchResponse
@@ -56,6 +58,26 @@ class ResumeItemAdapter(
 ) {
     // As there is no popup on TV we instead use the footer to clear
     override val footers = if (isLayout(TV or EMULATOR)) 1 else 0
+
+    fun submitResumeList(
+        row: RecyclerView,
+        movies: List<SearchResponse>,
+        onCommitted: () -> Unit,
+    ) {
+        val startDirection = if (row.layoutDirection == View.LAYOUT_DIRECTION_RTL) 1 else -1
+        fun isIdleAtStart() =
+            row.scrollState == RecyclerView.SCROLL_STATE_IDLE &&
+                !row.canScrollHorizontally(startDirection)
+
+        val keepStart = immutableCurrentList.isNotEmpty() && isIdleAtStart()
+        submitList(movies) {
+            // A moved first card would otherwise remain the layout anchor after a history sync.
+            if (keepStart && movies.isNotEmpty() && isIdleAtStart()) {
+                (row.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+            }
+            onCommitted()
+        }
+    }
 
     override fun onCreateFooter(parent: ViewGroup): ViewHolderState<Boolean> {
         val expanded = parent.context.isBottomLayout()

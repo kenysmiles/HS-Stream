@@ -869,6 +869,29 @@ class ResultFragmentTv : BaseFragment<FragmentResultTvBinding>(
                 val showSkipSettings = data is Resource.Success && skipMediaId != null
                 resultSkipIntroButton.isVisible = showSkipSettings
                 resultSkipAdButton.isVisible = showSkipSettings
+                val playRowButtons = listOf(
+                    resultPlayMovieButton,
+                    resultPlaySeriesButton,
+                    resultResumeSeriesButton,
+                    resultPlayTrailerButton,
+                    resultEpisodesShowButton,
+                )
+                val skipUpTarget = if (showSkipSettings) {
+                    resultSkipIntroButton.id
+                } else {
+                    View.NO_ID
+                }
+                playRowButtons.forEach { button ->
+                    button.nextFocusUpId = if (skipUpTarget != View.NO_ID) {
+                        skipUpTarget
+                    } else {
+                        button.id
+                    }
+                }
+                val playDownTarget = playRowButtons.firstOrNull(View::isVisible)?.id
+                    ?: resultDescription.id
+                resultSkipIntroButton.nextFocusDownId = playDownTarget
+                resultSkipAdButton.nextFocusDownId = playDownTarget
                 when (data) {
                     is Resource.Success -> {
                         val d = data.value

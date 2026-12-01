@@ -26,7 +26,21 @@ object HsSkipSettingsDialogs {
                 setText(R.string.hs_auto_skip_intro)
                 isChecked = current.autoSkipIntroEnabled
             }
-            val content = verticalContent(context, start, end, autoSkip)
+            val views = buildList {
+                if (current.isCommunitySuggestion) {
+                    add(
+                        android.widget.TextView(context).apply {
+                            text = "Đang dùng mốc gợi ý từ cộng đồng. Bấm OK để lưu riêng cho tài khoản của bạn."
+                            textSize = 13f
+                            setPadding(0, 0, 0, (8 * resources.displayMetrics.density).toInt())
+                        }
+                    )
+                }
+                add(start)
+                add(end)
+                add(autoSkip)
+            }.toTypedArray()
+            val content = verticalContent(context, *views)
             val dialog = AlertDialog.Builder(context)
                 .setTitle(R.string.hs_skip_intro)
                 .setView(content)

@@ -15,9 +15,6 @@ plugins {
 }
 
 val javaTarget = JvmTarget.fromTarget(libs.versions.jvmTarget.get())
-val q10BuildRequested = gradle.startParameter.taskNames.any {
-    it.contains("Q10Lite", ignoreCase = true)
-}
 val keystorePropertiesFile = rootProject.file("keystore.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
@@ -280,18 +277,6 @@ android {
             // Enables legacy JNI packaging to reduce APK size (similar to builds before minSdk 23).
             // Note: This may increase app startup time slightly.
             useLegacyPackaging = true
-            if (q10BuildRequested) {
-                excludes += setOf(
-                    "**/libavcodec.so",
-                    "**/libavformat.so",
-                    "**/libavutil.so",
-                    "**/libswresample.so",
-                    "**/libswscale.so",
-                    "**/libmedia3ext.so",
-                    "**/libmediainfo.so",
-                    "**/libgojni.so"
-                )
-            }
         }
     }
 

@@ -10,6 +10,19 @@ import javax.imageio.ImageIO
 
 class HsRequestedFixesRegressionTest {
     @Test
+    fun `cold start registers built in providers before history initialization`() {
+        val application = File(sourceRoot(), "CloudStreamApp.kt").readText()
+        val registration = application.indexOf("HsBuiltInProviders.register()")
+        val historyInitialization = application.indexOf("HsHistoryRepository.init(this)")
+
+        assertTrue("Built-in providers must be registered during Application startup", registration >= 0)
+        assertTrue(
+            "Provider registration must happen before history can open a result page",
+            registration < historyInitialization,
+        )
+    }
+
+    @Test
     fun `adaden providers are not hidden by internal name`() {
         assertTrue(PluginCatalogPolicy.shouldDisplay("YanHH3DProvider", emptyList(), false))
         assertTrue(PluginCatalogPolicy.shouldDisplay("KKPhimProvider", emptyList(), false))
@@ -59,10 +72,93 @@ class HsRequestedFixesRegressionTest {
         }
     }
 
+    @Test
+    fun `phone navigation exposes both built in movie sources`() {
+        val layout = File(resourceRoot(), "layout/activity_main.xml").readText()
+
+        assertTrue(layout.contains("@+id/hs_source_nav_container"))
+        assertTrue(layout.contains("@+id/hs_source_yanhh3d"))
+        assertTrue(layout.contains("@+id/hs_source_kkphim"))
+        assertTrue(layout.contains("@string/source_yanhh3d"))
+        assertTrue(layout.contains("@string/source_kkphim"))
+    }
+
+    @Test
+    fun `TV root remains compatible with the shared main binding`() {
+        val layout = File(resourceRoot(), "layout/activity_main_tv.xml").readText()
+
+        assertTrue(layout.contains("@+id/hs_source_nav_container"))
+        assertTrue(layout.contains("@+id/hs_source_yanhh3d"))
+        assertTrue(layout.contains("@+id/hs_source_kkphim"))
+        assertTrue(layout.contains("android:visibility=\"gone\""))
+    }
+
+    @Test
+    fun `history deletion is durable locally and protected from stale devices remotely`() {
+        val historyRoot = File(sourceRoot(), "hs/history")
+        val database = File(historyRoot, "HsHistoryDatabase.kt").readText()
+        val repository = File(historyRoot, "HsHistoryRepository.kt").readText()
+        val migration = projectFile(
+            "supabase/migrations/20260903000000_hs_history_reliable_sync.sql",
+        ).readText()
+        val edgeFunction = projectFile("supabase/functions/hs-account-sync/index.ts").readText()
+
+        assertTrue(database.contains("hs_history_deletions"))
+        assertTrue(database.contains("MIGRATION_2_3"))
+        assertTrue(repository.contains("flushPendingDeletionsLocked"))
+        assertTrue(repository.contains("private val syncMutex = Mutex()"))
+        assertTrue(repository.contains("maybePromoteLegacyFirestore"))
+        assertTrue(migration.contains("hs_history_tombstones"))
+        assertTrue(migration.contains("hs_watch_history.watched_at <= excluded.watched_at"))
+        assertTrue(migration.contains("hs_account_delete_history"))
+        assertTrue(edgeFunction.contains("/rest/v1/rpc/hs_account_upsert_history"))
+        assertTrue(edgeFunction.contains("/rest/v1/rpc/hs_account_delete_history"))
+    }
+
+    @Test
+    fun `history long press exposes skip setup and TV buttons have dpad routes`() {
+        val adapter = File(
+            sourceRoot(),
+            "ui/home/HomeParentItemAdapterPreview.kt",
+        ).readText()
+        val resultTv = File(sourceRoot(), "ui/result/ResultFragmentTv.kt").readText()
+        val layout = File(resourceRoot(), "layout/fragment_result_tv.xml").readText()
+
+        assertTrue(adapter.contains("R.string.hs_skip_intro"))
+        assertTrue(adapter.contains("R.string.hs_skip_ad"))
+        assertTrue(adapter.contains("HsSkipSettingsDialogs.showIntro"))
+        assertTrue(adapter.contains("HsSkipSettingsDialogs.showAd"))
+        assertTrue(resultTv.contains("resultSkipIntroButton.nextFocusDownId"))
+        assertTrue(resultTv.contains("resultSkipAdButton.nextFocusDownId"))
+        assertTrue(layout.contains("android:nextFocusRight=\"@id/result_skip_ad_button\""))
+        assertTrue(layout.contains("android:nextFocusLeft=\"@id/result_skip_intro_button\""))
+    }
+
+    @Test
+    fun `player captures final history position before releasing playback`() {
+        val player = File(sourceRoot(), "ui/player/GeneratorPlayer.kt").readText()
+        val release = player.substringAfter("fun releasePlayer()").substringBefore("fun exitPlayer()")
+        val exit = player.substringAfter("fun exitPlayer()").substringBefore("override fun onSaveInstanceState")
+
+        assertTrue(release.indexOf("persistHsHistoryNow()") < release.indexOf("player.release()"))
+        assertTrue(exit.indexOf("persistHsHistoryNow()") < exit.indexOf("player.release()"))
+        assertTrue(player.contains("HsHistoryRepository.recordImmediate(meta, position, duration)"))
+    }
+
     private fun resourceRoot(): File = sequenceOf(
         File(System.getProperty("user.dir"), "app/src/main/res"),
         File(System.getProperty("user.dir"), "src/main/res"),
     ).first(File::isDirectory)
+
+    private fun sourceRoot(): File = sequenceOf(
+        File(System.getProperty("user.dir"), "app/src/main/java/com/lagradost/cloudstream3"),
+        File(System.getProperty("user.dir"), "src/main/java/com/lagradost/cloudstream3"),
+    ).first(File::isDirectory)
+
+    private fun projectFile(relativePath: String): File = sequenceOf(
+        File(System.getProperty("user.dir"), relativePath),
+        File(System.getProperty("user.dir"), "../$relativePath"),
+    ).first(File::isFile)
 
     private fun assertTransparentSafeZone(file: File) {
         val image = ImageIO.read(file)

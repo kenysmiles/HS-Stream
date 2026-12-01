@@ -12,6 +12,19 @@ import org.junit.Test
 
 class KKPhimDetailParserTest {
     @Test
+    fun `parses NGUONC server items with embed only playback`() {
+        val detail = requireNotNull(KKPhimDetailParser.parse(JSONObject("""
+            {"movie":{"episodes":[{"server_name":"Vietsub","items":[
+                {"name":"1","slug":"tap-1","embed":"https://embed.streamc.xyz/embed.php?hash=sample"}
+            ]}]}}
+        """.trimIndent())))
+        val episode = detail.servers.single().episodes.single()
+        assertEquals("tap-1", episode.id)
+        assertEquals("https://embed.streamc.xyz/embed.php?hash=sample", episode.embedUrl)
+        assertEquals(null, episode.streamUrl)
+    }
+
+    @Test
     fun `parses legacy detail response with root episodes`() {
         val detail = KKPhimDetailParser.parse(JSONObject(legacyDetail))
 

@@ -1,6 +1,8 @@
 package com.lagradost.cloudstream3.hs.diagnostics
 
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
@@ -9,6 +11,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import com.lagradost.cloudstream3.R
 
@@ -39,16 +42,26 @@ class HsDiagnosticsActivity : AppCompatActivity() {
                 val report = HsPlayerDiagnostics.report(this@HsDiagnosticsActivity)
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "HS Stream Q10 diagnostics")
+                    putExtra(Intent.EXTRA_SUBJECT, "HS Stream diagnostics")
                     putExtra(Intent.EXTRA_TEXT, report)
                 }, getString(R.string.hs_share_report)))
             }
         }
 
+        val copy = Button(this).apply {
+            text = getString(R.string.hs_copy_diagnostics)
+            setOnClickListener {
+                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+                    ClipData.newPlainText("HS Stream", HsPlayerDiagnostics.report(this@HsDiagnosticsActivity))
+                )
+                Toast.makeText(this@HsDiagnosticsActivity, R.string.hs_diagnostics_copied, Toast.LENGTH_SHORT).show()
+            }
+        }
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
             addView(refresh, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(copy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(share, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         val content = LinearLayout(this).apply {

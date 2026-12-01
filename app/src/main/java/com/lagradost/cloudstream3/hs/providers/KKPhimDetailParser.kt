@@ -41,11 +41,11 @@ internal object KKPhimDetailParser {
             ?: JSONArray()
 
         val servers = rawServers.objects().mapIndexedNotNull { serverIndex, server ->
-            val episodes = (server.optJSONArray("server_data") ?: JSONArray())
+            val episodes = (server.optJSONArray("server_data") ?: server.optJSONArray("items") ?: JSONArray())
                 .objects()
                 .mapNotNull { row ->
-                    val streamUrl = row.nonBlankString("link_m3u8")
-                    val embedUrl = row.nonBlankString("link_embed")
+                    val streamUrl = row.nonBlankString("link_m3u8") ?: row.nonBlankString("m3u8")
+                    val embedUrl = row.nonBlankString("link_embed") ?: row.nonBlankString("embed")
                     if (streamUrl == null && embedUrl == null) return@mapNotNull null
                     KKPhimEpisodeData(
                         name = row.nonBlankString("name"),

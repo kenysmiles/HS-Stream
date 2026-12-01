@@ -12,7 +12,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <com.google.android.material.navigationrail.NavigationRailView
+        <com.lagradost.cloudstream3.ui.HsNavigationRailView
             android:id="@+id/nav_rail_view"
             android:layout_width="@dimen/nav_rail_view_width"
             android:layout_height="match_parent"
@@ -29,7 +29,7 @@
 
             <include layout="@layout/rail_footer"/>
 
-        </com.google.android.material.navigationrail.NavigationRailView>
+        </com.lagradost.cloudstream3.ui.HsNavigationRailView>
         <!-- android:layout_height="65dp"
                               app:labelVisibilityMode="unlabeled"
 
@@ -49,6 +49,54 @@
             app:layout_constraintRight_toRightOf="parent"
             app:menu="@menu/bottom_nav_menu" />
 
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/hs_source_nav_container"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginHorizontal="12dp"
+            android:layout_marginBottom="4dp"
+            android:visibility="gone"
+            app:layout_constraintBottom_toTopOf="@id/nav_view"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:selectionRequired="false"
+            app:singleSelection="true">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hs_source_yanhh3d"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:checkable="true"
+                android:text="@string/source_yanhh3d"
+                android:textAllCaps="false"
+                app:icon="@drawable/ic_baseline_ondemand_video_24"
+                app:iconGravity="textStart"
+                app:iconSize="18dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hs_source_kkphim"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:checkable="true"
+                android:text="@string/source_kkphim"
+                android:textAllCaps="false"
+                app:icon="@drawable/ic_baseline_film_roll_24"
+                app:iconGravity="textStart"
+                app:iconSize="18dp" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hs_source_nguonc"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:checkable="true"
+                android:text="@string/source_nguonc" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
+
         <androidx.fragment.app.FragmentContainerView
             android:id="@+id/nav_host_fragment"
             android:name="androidx.navigation.fragment.NavHostFragment"
@@ -65,7 +113,7 @@
             android:id="@+id/cast_mini_controller_holder"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            app:layout_constraintBottom_toTopOf="@+id/nav_view"
+            app:layout_constraintBottom_toTopOf="@+id/hs_source_nav_container"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toEndOf="@+id/nav_rail_view"
             tools:layout_height="100dp">

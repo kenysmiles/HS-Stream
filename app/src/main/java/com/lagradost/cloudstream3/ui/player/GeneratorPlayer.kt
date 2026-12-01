@@ -10,9 +10,12 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.Spanned
 import android.util.Log
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -71,6 +74,7 @@ import com.lagradost.cloudstream3.isLiveStream
 import com.lagradost.cloudstream3.isMovieType
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviderIdentity
+import com.lagradost.cloudstream3.hs.providers.HsEmbedPlayback
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettings
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
@@ -118,6 +122,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showDialog
+import com.lagradost.cloudstream3.hs.diagnostics.HsPlayerDiagnostics
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToEnglishLanguageName
 import com.lagradost.cloudstream3.utils.SubtitleHelper.fromTagToLanguageName
 import com.lagradost.cloudstream3.utils.SubtitleHelper.languages
@@ -151,6 +156,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         const val NOTIFICATION_ID = 2326
         const val CHANNEL_ID = 7340
         const val STOP_ACTION = "stopcs3"
+        private const val HISTORY_SAMPLE_INTERVAL_MS = 1_000L
+        private const val HISTORY_SEEK_DEBOUNCE_MS = 300L
 
         private val generators = ConcurrentHashMap<String, VideoGenerator<*>>()
         fun newInstance(
@@ -194,7 +201,25 @@ class GeneratorPlayer : FullScreenPlayer() {
     private var hsAutoSkipLastSeekAt = 0L
     private var hsHistoryResumeRequestedKey: String? = null
     private var hsHistoryResumeResolvedKey: String? = null
+    // Bound to the loaded media, not to the generator's potentially already advanced episode.
+    private var hsHistoryEpisode: ResultEpisode? = null
+    private val hsHistoryHandler = Handler(Looper.getMainLooper())
+    private var hsHistorySeekPending = false
+    private val hsHistorySeekCheckpoint = Runnable {
+        hsHistorySeekPending = false
+        saveHsHistoryCheckpoint(allowZero = true)
+    }
+    private val hsHistorySampler = object : Runnable {
+        override fun run() {
+            val exo = playerView?.player
+            if (hsEmbedController?.isActive != true && exo?.isPlaying == true) {
+                recordHsHistorySample(exo.contentPosition, exo.contentDuration)
+            }
+            hsHistoryHandler.postDelayed(this, HISTORY_SAMPLE_INTERVAL_MS)
+        }
+    }
     private var hsPendingPlaybackPosition: Long? = null
+    private var hsEmbedController: HsEmbedPlayerController? = null
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 
     private var isPlayerActive: AtomicBoolean = AtomicBoolean(false)
@@ -545,6 +570,32 @@ class GeneratorPlayer : FullScreenPlayer() {
             hsHistoryResumeResolvedKey = null
         }
 
+        val startPosition = if (sameEpisode) {
+            currentPlaybackPosition()
+        } else {
+            hsPendingPlaybackPosition.also { hsPendingPlaybackPosition = null }
+                ?: if (isNextEpisode) 0L else getPos()
+        }
+
+        // loadPlayer may synchronously emit events for the old instance as it releases it.
+        clearHsHistoryPlayback()
+        val episode = currentMeta as? ResultEpisode
+        val extractorLink = link.first
+        if (extractorLink != null && HsEmbedPlayback.isWebViewEmbed(extractorLink)) {
+            player.release()
+            hsHistoryEpisode = episode
+            binding?.playerView?.isVisible = false
+            ensureHsEmbedController()?.load(
+                link = extractorLink,
+                title = buildEmbedPlayerTitle(extractorLink),
+                startPositionMs = startPosition,
+            )
+            return
+        }
+
+        hsEmbedController?.stop()
+        binding?.playerView?.isVisible = true
+
         loadExtractorJob(link.first)
         // load player
         context?.let { ctx ->
@@ -555,16 +606,14 @@ class GeneratorPlayer : FullScreenPlayer() {
                 sameEpisode,
                 url,
                 uri,
-                startPosition = if (sameEpisode) null else {
-                    hsPendingPlaybackPosition.also { hsPendingPlaybackPosition = null }
-                        ?: if (isNextEpisode) 0L else getPos()
-                },
+                startPosition = if (sameEpisode) null else startPosition,
                 subtitles,
                 (if (sameEpisode) currentSelectedSubtitles else null) ?: getAutoSelectSubtitle(
                     subtitles, settings = true, downloads = true
                 ),
                 preview = true
             )
+            hsHistoryEpisode = episode
         }
 
         if (!sameEpisode) {
@@ -1560,18 +1609,10 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
 
     override fun playerError(exception: Throwable) {
-        val currentUrl =
-            currentSelectedLink?.let { it.first?.url ?: it.second?.uri?.toString() } ?: "unknown"
-        val headers = currentSelectedLink?.first?.headers?.toString() ?: "none"
-        val referer = currentSelectedLink?.first?.referer ?: "none"
-        Log.e(
-            TAG,
-            "playerError: $currentSelectedLink, " +
-                    "type=${exception::class.qualifiedName}, " +
-                    "message=${exception.message}, url=$currentUrl, headers=$headers, " +
-                    "referer=$referer, position=${player.getPosition() ?: "unknown"}, " +
-                    "duration=${player.getDuration() ?: "unknown"}, " +
-                    "isPlaying=${player.getIsPlaying()}", exception
+        HsPlayerDiagnostics.recordPlaybackFailure(
+            (currentMeta as? ResultEpisode)?.apiName,
+            currentSelectedLink?.first?.url,
+            exception,
         )
 
         if (!hasNextMirror()) {
@@ -1582,6 +1623,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     private fun noLinksFound() {
         viewModel.forceClearCache = true
+        HsPlayerDiagnostics.recordNoLinks((currentMeta as? ResultEpisode)?.apiName)
 
         showToast(R.string.no_links_found_toast, Toast.LENGTH_SHORT)
         activity?.popCurrentPage()
@@ -1692,7 +1734,38 @@ class GeneratorPlayer : FullScreenPlayer() {
         loadLink(links[newIndex], true)
     }
 
+    override fun onPause() {
+        persistHsHistoryNow()
+        hsEmbedController?.onPause()
+        super.onPause()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        hsHistoryHandler.postDelayed(hsHistorySampler, HISTORY_SAMPLE_INTERVAL_MS)
+    }
+
+    override fun onStop() {
+        hsHistoryHandler.removeCallbacks(hsHistorySampler)
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hsEmbedController?.onResume()
+    }
+
+    override fun onDestroyView() {
+        hsHistoryHandler.removeCallbacks(hsHistorySampler)
+        clearHsHistoryPlayback()
+        hsEmbedController?.destroy()
+        hsEmbedController = null
+        super.onDestroyView()
+    }
+
     override fun onDestroy() {
+        hsEmbedController?.destroy()
+        hsEmbedController = null
         ResultFragment.updateUI()
         currentVerifyLink?.cancel()
         super.onDestroy()
@@ -1703,25 +1776,36 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     override fun skipOp() {
         val settings = hsSkipSettings
-        val positionSeconds = (player.getPosition() ?: 0L) / 1000L
+        val positionSeconds = (currentPlaybackPosition() ?: 0L) / 1000L
         when {
             settings?.hasIntro == true &&
                 positionSeconds >= settings.skipIntroStartSeconds &&
                 positionSeconds < settings.skipIntroDurationSeconds -> {
-                player.seekTo(settings.skipIntroDurationSeconds * 1000L)
+                seekPlaybackTo(settings.skipIntroDurationSeconds * 1000L)
             }
 
             settings?.hasAdSkip == true -> {
-                player.seekTime(settings.skipAdDurationSeconds * 1000L)
+                seekPlaybackBy(settings.skipAdDurationSeconds * 1000L)
             }
 
-            else -> super.skipOp()
+            else -> seekPlaybackBy(85_000L)
         }
     }
 
     override fun onHiddenDpadDown(): Boolean {
         val seconds = hsSkipSettings?.skipAdDurationSeconds?.takeIf { it > 0 } ?: return false
-        player.seekTime(seconds * 1000L)
+        seekPlaybackBy(seconds * 1000L)
+        return true
+    }
+
+    override fun handleEmbedKeyEvent(event: KeyEvent, hasNavigated: Boolean): Boolean =
+        hsEmbedController?.handleKeyEvent(event, hasNavigated) == true
+
+    override fun onEmbedBackPressed(): Boolean {
+        val embed = hsEmbedController ?: return false
+        if (!embed.isActive) return false
+        if (embed.handleBackPressed()) return true
+        exitPlayer()
         return true
     }
 
@@ -1738,7 +1822,19 @@ class GeneratorPlayer : FullScreenPlayer() {
             hsAutoSkippedEpisodeKey = null
             hsAutoSkipPendingEpisodeKey = null
             hsAutoSkipLastSeekAt = 0L
-            applyHsAutoIntroSkip(meta, mediaId, saved, player.getPosition())
+            val posMs = currentPlaybackPosition()
+            val curSec = (posMs ?: 0L) / 1000L
+            val inIntro = saved.hasIntro &&
+                curSec >= saved.skipIntroStartSeconds &&
+                curSec < saved.skipIntroDurationSeconds
+            val visible = inIntro || saved.hasAdSkip
+            val labelRes = if (!inIntro && saved.hasAdSkip) R.string.hs_skip_ad else R.string.video_skip_op
+            hsEmbedController?.updateSkipActionState(
+                visible = visible,
+                floatingIntroVisible = inIntro,
+                label = ctx.getString(labelRes),
+            )
+            applyHsAutoIntroSkip(meta, mediaId, saved, posMs)
         }
         return true
     }
@@ -1769,18 +1865,20 @@ class GeneratorPlayer : FullScreenPlayer() {
         val now = SystemClock.elapsedRealtime()
         if (now - hsAutoSkipLastSeekAt < 650L) return
         hsAutoSkipLastSeekAt = now
-        player.seekTo(targetMs)
+        seekPlaybackTo(targetMs)
     }
 
     override fun playerPositionChanged(position: Long, duration: Long) {
+        val resultMeta = currentMeta as? ResultEpisode
+        // A release callback from an old player must never update the new episode.
+        if (resultMeta != null && resultMeta.id != hsHistoryEpisode?.id) return
         // Don't save livestream data
-        if ((currentMeta as? ResultEpisode)?.tvType?.isLiveStream() == true) return
+        if (resultMeta?.tvType?.isLiveStream() == true) return
 
         // Don't save NSFW data
-        if ((currentMeta as? ResultEpisode)?.tvType == TvType.NSFW) return
+        if (resultMeta?.tvType == TvType.NSFW) return
 
         if (duration <= 0L) return // idk how you achieved this, but div by zero crash
-        val resultMeta = currentMeta as? ResultEpisode
         val hsMeta = resultMeta?.takeIf(HsHistoryRepository::handles)
         if (hsMeta != null) {
             val historyKey = HsHistoryRepository.identityKey(hsMeta)
@@ -1788,11 +1886,13 @@ class GeneratorPlayer : FullScreenPlayer() {
                 hsHistoryResumeRequestedKey = historyKey
                 HsHistoryRepository.resolveResume(hsMeta, duration) { resumePosition ->
                     runOnMainThread {
-                        if (hsHistoryResumeRequestedKey != historyKey) return@runOnMainThread
+                        if (hsHistoryResumeRequestedKey != historyKey ||
+                            hsHistoryEpisode?.id != hsMeta.id
+                        ) return@runOnMainThread
                         hsHistoryResumeResolvedKey = historyKey
-                        val livePosition = player.getPosition() ?: 0L
+                        val livePosition = currentPlaybackPosition() ?: 0L
                         if (resumePosition != null && livePosition <= 5_000L) {
-                            player.seekTo(resumePosition)
+                            seekPlaybackTo(resumePosition)
                         }
                     }
                 }
@@ -1819,7 +1919,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                         if (hsSkipMediaId == mediaId) {
                             hsSkipSettings = settings
                             settings?.let {
-                                applyHsAutoIntroSkip(resultMeta, mediaId, it, player.getPosition())
+                                applyHsAutoIntroSkip(resultMeta, mediaId, it, currentPlaybackPosition())
                             }
                         }
                     }
@@ -1859,12 +1959,6 @@ class GeneratorPlayer : FullScreenPlayer() {
             currentMeta,
             nextMeta
         )
-        (currentMeta as? ResultEpisode)?.let { meta ->
-            if (HsHistoryRepository.handles(meta)) {
-                HsHistoryRepository.record(meta, position, duration)
-            }
-        }
-
         var isOpVisible = false
         when (val meta = currentMeta) {
             is ResultEpisode -> {
@@ -1892,30 +1986,23 @@ class GeneratorPlayer : FullScreenPlayer() {
                 isOpVisible = insideCustomIntro || custom?.hasAdSkip == true ||
                     (meta.tvType.isAnimeOp() && percentage < SKIP_OP_VIDEO_PERCENTAGE) ||
                     (builtInProvider && percentage < 10)
-                playerBinding?.playerSkipOp?.setText(
-                    if (!insideCustomIntro && custom?.hasAdSkip == true) {
-                        R.string.hs_skip_ad
-                    } else {
-                        R.string.video_skip_op
-                    }
+                val skipLabelRes = if (!insideCustomIntro && custom?.hasAdSkip == true) {
+                    R.string.hs_skip_ad
+                } else {
+                    R.string.video_skip_op
+                }
+                playerBinding?.playerSkipOp?.setText(skipLabelRes)
+                hsEmbedController?.updateSkipActionState(
+                    visible = isOpVisible,
+                    floatingIntroVisible = insideCustomIntro,
+                    label = context?.getString(skipLabelRes) ?: "Bỏ qua",
                 )
             }
         }
 
         playerBinding?.playerSkipOp?.isVisible = isOpVisible
 
-        when {
-            isLayout(PHONE) ->
-                playerBinding?.playerSkipEpisode?.isVisible =
-                    !isOpVisible && viewModel.hasNextEpisode() == true
-
-            else -> {
-                val hasNextEpisode = viewModel.hasNextEpisode() == true
-                playerBinding?.playerGoForward?.isVisible = hasNextEpisode
-                playerBinding?.playerGoForwardRoot?.isVisible = hasNextEpisode
-            }
-
-        }
+        updateNextEpisodeControls()
 
         if (percentage >= PRELOAD_NEXT_EPISODE_PERCENTAGE) {
             viewModel.preLoadNextLinks()
@@ -2354,8 +2441,11 @@ class GeneratorPlayer : FullScreenPlayer() {
     @MainThread
     private fun prepareForEpisodeChange() {
         player.saveData()
-        HsHistoryRepository.flushToCloud()
         if (BuildConfig.Q10_LITE) {
+            persistHsHistoryNow()
+            clearHsHistoryPlayback()
+            hsEmbedController?.stop()
+            binding?.playerView?.isVisible = true
             // Keep the decoder, audio sink and Surface alive on the 1 GB Q10. The next
             // online source replaces the MediaItem inside CS3IPlayer instead of creating
             // a second ExoPlayer instance and causing a visible first-frame hitch.
@@ -2373,6 +2463,10 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     @MainThread
     fun releasePlayer() {
+        persistHsHistoryNow()
+        clearHsHistoryPlayback()
+        hsEmbedController?.stop()
+        binding?.playerView?.isVisible = true
         player.release()
         currentSelectedSubtitles = null
         currentSelectedLink = null
@@ -2384,13 +2478,208 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     fun exitPlayer() {
         playerHostView?.exitFullscreen()
+        persistHsHistoryNow()
+        clearHsHistoryPlayback()
+        hsEmbedController?.stop()
         player.release()
         activity?.popCurrentPage()
+    }
+
+    /** Capture the last frame of progress before the player can stop producing callbacks. */
+    private fun persistHsHistoryNow() {
+        val allowZero = hsHistorySeekPending
+        cancelHsHistorySeekCheckpoint()
+        val meta = readyHsHistoryEpisode() ?: return
+        val (position, duration) = hsHistoryPosition(allowZero) ?: return
+        HsHistoryRepository.recordImmediate(meta, position, duration)
+    }
+
+    private fun readyHsHistoryEpisode(): ResultEpisode? =
+        hsHistoryEpisode?.takeIf {
+            hsHistoryResumeResolvedKey != null &&
+                hsHistoryResumeResolvedKey == hsHistoryResumeRequestedKey &&
+                !it.tvType.isLiveStream() && it.tvType != TvType.NSFW
+        }
+
+    private fun hsHistoryPosition(allowZero: Boolean): Pair<Long, Long>? {
+        val embed = hsEmbedController
+        val exo = playerView?.player
+        val position: Long?
+        val duration: Long?
+        if (embed?.isActive == true) {
+            position = embed.getPosition()
+            duration = embed.getDuration()
+        } else {
+            if (exo == null || exo.isPlayingAd || exo.playbackState == Player.STATE_IDLE) return null
+            position = exo.contentPosition
+            duration = exo.contentDuration
+        }
+        if (position == null || duration == null || position < 0L || (!allowZero && position == 0L)) return null
+        return position to duration
+    }
+
+    private fun recordHsHistorySample(position: Long, duration: Long) {
+        if (position <= 0L || hsHistorySeekPending || playerView?.player?.isPlayingAd == true) return
+        val meta = readyHsHistoryEpisode() ?: return
+        HsHistoryRepository.record(meta, position, duration)
+    }
+
+    private fun saveHsHistoryCheckpoint(allowZero: Boolean) {
+        val meta = readyHsHistoryEpisode() ?: return
+        val (position, duration) = hsHistoryPosition(allowZero) ?: return
+        HsHistoryRepository.recordCheckpoint(meta, position, duration)
+    }
+
+    override fun playbackHistoryCheckpoint(isSeek: Boolean) {
+        cancelHsHistorySeekCheckpoint().let { wasSeeking ->
+            if (isSeek) {
+                hsHistorySeekPending = true
+                hsHistoryHandler.postDelayed(hsHistorySeekCheckpoint, HISTORY_SEEK_DEBOUNCE_MS)
+            } else {
+                saveHsHistoryCheckpoint(allowZero = wasSeeking)
+            }
+        }
+    }
+
+    private fun cancelHsHistorySeekCheckpoint(): Boolean {
+        hsHistoryHandler.removeCallbacks(hsHistorySeekCheckpoint)
+        return hsHistorySeekPending.also { hsHistorySeekPending = false }
+    }
+
+    private fun clearHsHistoryPlayback() {
+        hsHistoryEpisode = null
+        cancelHsHistorySeekCheckpoint()
+    }
+    private fun currentPlaybackPosition(): Long? =
+        hsEmbedController?.getPosition() ?: player.getPosition()
+
+    private fun currentPlaybackDuration(): Long? =
+        hsEmbedController?.getDuration() ?: player.getDuration()
+
+    private fun seekPlaybackTo(positionMs: Long) {
+        if (hsEmbedController?.isActive == true) {
+            hsEmbedController?.seekTo(positionMs)
+        } else {
+            player.seekTo(positionMs)
+        }
+    }
+
+    private fun seekPlaybackBy(deltaMs: Long) {
+        if (hsEmbedController?.isActive == true) {
+            hsEmbedController?.seekBy(deltaMs)
+        } else {
+            player.seekTime(deltaMs)
+        }
+    }
+
+    private fun buildEmbedPlayerTitle(link: ExtractorLink): String {
+        val meta = currentMeta as? ResultEpisode
+        val baseTitle = when {
+            meta == null -> link.name
+            meta.tvType.isMovieType() -> meta.headerName.ifBlank { meta.name ?: link.name }
+            else -> {
+                val epLabel = meta.name?.takeIf(String::isNotBlank) ?: "Tập ${meta.episode}"
+                listOf(meta.headerName, epLabel).filter(String::isNotBlank).joinToString(" • ")
+            }
+        }
+        val server = link.name.takeIf { it.isNotBlank() && !baseTitle.contains(it, ignoreCase = true) }
+        return if (server != null) "$baseTitle ($server)" else baseTitle
+    }
+
+    private fun showEmbedEpisodeChooser() {
+        val act = activity ?: return
+        val episodes = allMeta?.takeIf { it.size > 1 } ?: return
+        val currentIdx = (viewModel.state.generatorState?.index ?: 0).coerceIn(0, episodes.lastIndex)
+        val labels = episodes.mapIndexed { idx, ep ->
+            val seasonPrefix = ep.seasonData?.name?.takeIf(String::isNotBlank)?.let { "$it · " }.orEmpty()
+            val epTitle = ep.name?.takeIf(String::isNotBlank) ?: "Tập ${ep.episode}"
+            "$seasonPrefix$epTitle".ifBlank { "Tập ${idx + 1}" }
+        }
+        act.showDialog(
+            items = labels,
+            selectedIndex = currentIdx,
+            name = "Chọn tập / Máy chủ",
+            showApply = false,
+            dismissCallback = { act.hideSystemUI() },
+        ) { selectedIndex ->
+            if (selectedIndex == currentIdx) return@showDialog
+            hsPendingPlaybackPosition = null
+            prepareForEpisodeChange()
+            viewModel.loadThisEpisode(selectedIndex)
+        }
+    }
+
+    private fun ensureHsEmbedController(): HsEmbedPlayerController? {
+        hsEmbedController?.let { return it }
+        val container = binding?.hsEmbedPlayerContainer ?: return null
+        return HsEmbedPlayerController(
+            container = container,
+            callbacks = object : HsEmbedPlayerController.Callbacks {
+                override fun onExit() = exitPlayer()
+
+                override fun hasMultipleMirrors(): Boolean = viewModel.state.links.size > 1
+
+                override fun onSelectMirror() = showMirrorsDialogue()
+
+                override fun hasEpisodeList(): Boolean = (allMeta?.size ?: 0) > 1
+
+                override fun onSelectEpisode() = showEmbedEpisodeChooser()
+
+                override fun hasPrevEpisode(): Boolean = viewModel.hasPrevEpisode() == true
+
+                override fun onPrevEpisode() = prevEpisode()
+
+                override fun hasNextEpisode(): Boolean = viewModel.hasNextEpisode() == true
+
+                override fun onNextEpisode() = nextEpisode()
+
+                override fun onPositionChanged(positionMs: Long, durationMs: Long) {
+                    playerPositionChanged(positionMs, durationMs)
+                }
+
+                override fun onHistoryPosition(
+                    positionMs: Long,
+                    durationMs: Long,
+                    isPlaying: Boolean,
+                    seekCompleted: Boolean,
+                    justPausedOrEnded: Boolean,
+                ) {
+                    when {
+                        justPausedOrEnded -> {
+                            val wasSeeking = cancelHsHistorySeekCheckpoint()
+                            saveHsHistoryCheckpoint(allowZero = seekCompleted || wasSeeking)
+                        }
+                        seekCompleted -> playbackHistoryCheckpoint(isSeek = true)
+                        isPlaying -> recordHsHistorySample(positionMs, durationMs)
+                    }
+                }
+
+                override fun onVideoEnded() {
+                    val ctx = context ?: return
+                    val autoplay = PreferenceManager.getDefaultSharedPreferences(ctx)
+                        .getBoolean(ctx.getString(R.string.autoplay_next_key), true)
+                    if (autoplay && viewModel.hasNextEpisode() == true) {
+                        nextEpisode()
+                    }
+                }
+
+                override fun onSkipOp() = skipOp()
+
+                override fun onConfigureSkipSettings(): Boolean = showCustomSkipSettings()
+
+                override fun onCustomAdSkip(): Boolean = onHiddenDpadDown()
+            },
+        ).also { hsEmbedController = it }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putInt("index", viewModel.episodeIndex)
         super.onSaveInstanceState(outState)
+    }
+
+    private fun updateNextEpisodeControls() {
+        val hasNext = viewModel.hasNextEpisode() == true
+        playerBinding?.setNextEpisodeControls(hasNext, showCenterShortcut = !isLayout(PHONE))
     }
 
     override fun onBindingCreated(binding: FragmentPlayerBinding, savedInstanceState: Bundle?) {
@@ -2508,6 +2797,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                     startPlayer()
                 }
             }
+            updateNextEpisodeControls()
         }
 
         observe(viewModel.currentLinks) { (links, instance) ->
@@ -2527,6 +2817,7 @@ class GeneratorPlayer : FullScreenPlayer() {
             }
 
             safe {
+                hsEmbedController?.updateNavigationState()
                 if (!isPlayerActive.get() && viewModel.state.links.any { link ->
                         getLinkPriority(currentQualityProfile, link.first) >=
                                 QualityDataHelper.AUTO_SKIP_PRIORITY

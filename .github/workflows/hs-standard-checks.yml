@@ -1,0 +1,39 @@
+name: HS Stream Standard checks
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Configure isolated Firebase build
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            printf '%s\n' '{"project_info":{"project_number":"100000000000","project_id":"hs-stream-ci"},"client":[{"client_info":{"mobilesdk_app_id":"1:100000000000:android:0000000000000000000000","android_client_info":{"package_name":"com.hsplayer.app.debug"}},"api_key":[{"current_key":"CI_ONLY"}]}],"configuration_version":"1"}' > app/google-services.json
+          fi
+          chmod +x gradlew
+      - name: Check HS Stream Kotlin and Android resources
+        run: ./gradlew :app:testStableStandardDebugUnitTest --tests 'com.lagradost.cloudstream3.hs.*' :app:lintStableStandardDebug
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run playback and history row regression tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          profile: Nexus 6
+          script: ./gradlew :app:connectedStableStandardDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.lagradost.cloudstream3.hs.providers.YanHH3DAndroidPlaybackTest,com.lagradost.cloudstream3.ui.home.ResumeRowLayoutTest,com.lagradost.cloudstream3.ui.player.NextEpisodeControlsTest

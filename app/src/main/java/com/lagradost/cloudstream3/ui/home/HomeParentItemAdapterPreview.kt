@@ -29,6 +29,8 @@ import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.databinding.FragmentHomeHeadBinding
 import com.lagradost.cloudstream3.databinding.FragmentHomeHeadTvBinding
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
+import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.debugException
 import com.lagradost.cloudstream3.mvvm.logError
@@ -64,7 +66,8 @@ import com.lagradost.cloudstream3.ui.setRecycledViewPool
 
 class HomeParentItemAdapterPreview(
     private val viewModel: HomeViewModel,
-    private val accountViewModel: AccountViewModel
+    private val accountViewModel: AccountViewModel,
+    private val showBanner: Boolean = true,
 ) : ParentItemAdapter(
     id = "HomeParentItemAdapterPreview".hashCode(),
     clickCallback = {
@@ -104,7 +107,7 @@ class HomeParentItemAdapterPreview(
             )
         }
 
-        return HeaderViewHolder(binding, viewModel, accountViewModel)
+        return HeaderViewHolder(binding, viewModel, accountViewModel, showBanner)
     }
 
     override fun onBindHeader(holder: ViewHolderState<Bundle>) {
@@ -131,6 +134,7 @@ class HomeParentItemAdapterPreview(
         val binding: ViewBinding,
         val viewModel: HomeViewModel,
         accountViewModel: AccountViewModel,
+        private val showBanner: Boolean,
     ) :
         ViewHolderState<Bundle>(binding) {
 
@@ -202,12 +206,16 @@ class HomeParentItemAdapterPreview(
                     callback.card.posterUrl,
                     listOf(
                         R.string.action_open_watching,
-                        R.string.action_remove_watching
+                        R.string.action_remove_watching,
+                        R.string.hs_skip_intro,
+                        R.string.hs_skip_ad,
                     ),
                     listOf(
                         R.string.action_open_play,
                         R.string.action_open_watching,
-                        R.string.action_remove_watching
+                        R.string.action_remove_watching,
+                        R.string.hs_skip_intro,
+                        R.string.hs_skip_ad,
                     )
                 ) { (isTv, actionId) ->
                     when (actionId + if (isTv) 0 else 1) {
@@ -240,6 +248,28 @@ class HomeParentItemAdapterPreview(
                                 DataStoreHelper.removeLastWatched(card.parentId)
                                 viewModel.reloadStored()
                             }
+                        }
+                        // intro settings
+                        3 -> HsSkipSettingsRepository.mediaId(
+                            callback.card.apiName,
+                            callback.card.url,
+                        )?.let { mediaId ->
+                            HsSkipSettingsDialogs.showIntro(
+                                callback.view.context,
+                                mediaId,
+                                callback.card.name,
+                            )
+                        }
+                        // ad settings
+                        4 -> HsSkipSettingsRepository.mediaId(
+                            callback.card.apiName,
+                            callback.card.url,
+                        )?.let { mediaId ->
+                            HsSkipSettingsDialogs.showAd(
+                                callback.view.context,
+                                mediaId,
+                                callback.card.name,
+                            )
                         }
                     }
                 }
@@ -511,12 +541,15 @@ class HomeParentItemAdapterPreview(
 
             previewViewpager.adapter = previewAdapter
             resumeRecyclerView.adapter = resumeAdapter
+            // History sync can reorder cards while the row is on screen.
+            resumeRecyclerView.itemAnimator = null
             bookmarkRecyclerView.setRecycledViewPool(HomeChildItemAdapter.sharedPool)
             bookmarkRecyclerView.adapter = bookmarkAdapter
 
             resumeRecyclerView.setLinearListLayout(
                 nextLeft = R.id.nav_rail_view,
-                nextRight = FOCUS_SELF
+                nextRight = FOCUS_SELF,
+                alignFocusedItemToStart = false,
             )
 
             bookmarkRecyclerView.setLinearListLayout(
@@ -660,10 +693,10 @@ class HomeParentItemAdapterPreview(
                 }
             } else fixPaddingStatusbarView(homeNonePadding)
 
-            when (preview) {
+            when (val visiblePreview = preview.takeIf { showBanner }) {
                 is Resource.Success -> {
-                    previewAdapter.submitList(preview.value.second)
-                    previewAdapter.hasMoreItems = preview.value.first
+                    previewAdapter.submitList(visiblePreview.value.second)
+                    previewAdapter.hasMoreItems = visiblePreview.value.first
                     /*if (!.setItems(
                             preview.value.second,
                             preview.value.first
@@ -687,7 +720,7 @@ class HomeParentItemAdapterPreview(
                     }
                     // Explicitly bind the current item to ensure instant loading
                     val currentPos = previewViewpager.currentItem
-                    val item = preview.value.second.getOrNull(currentPos)
+                    val item = visiblePreview.value.second.getOrNull(currentPos)
                     if (item != null) {
                         onSelect(item, currentPos)
                     }
@@ -708,8 +741,9 @@ class HomeParentItemAdapterPreview(
         }
 
         private fun updateResume(resumeWatching: List<SearchResponse>) {
-            resumeHolder.isVisible = resumeWatching.isNotEmpty()
-            resumeAdapter.submitList(resumeWatching)
+            resumeAdapter.submitResumeList(resumeRecyclerView, resumeWatching) {
+                resumeHolder.isVisible = resumeWatching.isNotEmpty()
+            }
 
             if (
                 binding is FragmentHomeHeadBinding ||

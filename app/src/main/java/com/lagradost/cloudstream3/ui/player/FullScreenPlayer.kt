@@ -439,6 +439,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                                 event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) ->
                     playerHostView?.handleVolumeKey(event.keyCode) ?: false
 
+                handleEmbedKeyEvent(event, hasNavigated) -> true
                 player.isActive() -> handleKeyEvent(event, hasNavigated)
                 else -> false
             }
@@ -456,6 +457,8 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                     playerPausePlay?.requestFocus()
                 }
                 toggleEpisodesOverlay(show = false)
+                return@attachBackPressedCallback
+            } else if (onEmbedBackPressed()) {
                 return@attachBackPressedCallback
             } else if (isShowing && isLayout(TV or EMULATOR)) {
                 // netflix capture back and hide ~monke
@@ -498,6 +501,12 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
     /** Handles DPAD-down while the TV overlay is hidden. */
     protected open fun onHiddenDpadDown(): Boolean = false
+
+    /** Handles key events while an embedded WebView player is active. */
+    protected open fun handleEmbedKeyEvent(event: KeyEvent, hasNavigated: Boolean): Boolean = false
+
+    /** Handles system back presses while an embedded WebView player is active. */
+    protected open fun onEmbedBackPressed(): Boolean = false
 
     /** Provider/application specific per-title skip settings. */
     protected open fun showCustomSkipSettings(): Boolean = false

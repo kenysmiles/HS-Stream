@@ -20,7 +20,8 @@ fun RecyclerView?.setLinearListLayout(
     nextLeft: Int = FOCUS_INHERIT,
     nextRight: Int = FOCUS_INHERIT,
     nextUp: Int = FOCUS_INHERIT,
-    nextDown: Int = FOCUS_INHERIT
+    nextDown: Int = FOCUS_INHERIT,
+    alignFocusedItemToStart: Boolean = true,
 ) {
     if (this == null) return
     val ctx = this.context ?: return
@@ -32,6 +33,7 @@ fun RecyclerView?.setLinearListLayout(
     }
     this.layoutManager = (this.layoutManager as? LinearListLayout ?: LinearListLayout(ctx)).apply {
         if (isHorizontal) setHorizontal() else setVertical()
+        this.alignFocusedItemToStart = alignFocusedItemToStart
         nextFocusLeft =
             if (nextLeft == FOCUS_INHERIT) this@setLinearListLayout.nextFocusLeftId else nextLeft
         nextFocusRight =
@@ -50,6 +52,7 @@ open class LinearListLayout(context: Context?) :
     var nextFocusRight: Int = View.NO_ID
     var nextFocusUp: Int = View.NO_ID
     var nextFocusDown: Int = View.NO_ID
+    var alignFocusedItemToStart = true
 
     fun setHorizontal() {
         orientation = HORIZONTAL
@@ -220,7 +223,7 @@ open class LinearListLayout(context: Context?) :
         immediate: Boolean,
         focusedChildVisible: Boolean
     ): Boolean {
-        if (isLayout(TV) && orientation == HORIZONTAL) {
+        if (alignFocusedItemToStart && isLayout(TV) && orientation == HORIZONTAL) {
             val dx = when {
                 isLayoutRTL -> getDecoratedRight(child) - (parent.width - parent.paddingRight)
                 else -> getDecoratedLeft(child) - parent.paddingLeft

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="source_nguonc" translatable="false">NGUONC</string>
     <!-- KEYS -->
     <string name="search_providers_list_key">search_providers_list</string>
     <string name="locale_key">app_locale</string>
@@ -160,4 +161,5 @@
         <item quantity="one">@string/episode</item>
         <item quantity="other">@string/episodes</item>
     </plurals>
+    <string name="yanhh3d_manual_domain_key">yanhh3d_manual_domain</string>
 </resources>

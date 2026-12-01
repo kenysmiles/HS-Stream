@@ -17,6 +17,7 @@ import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainActivity
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.amap
+import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.mvvm.Resource
 import com.lagradost.cloudstream3.mvvm.debugAssert
 import com.lagradost.cloudstream3.mvvm.debugWarning
@@ -53,19 +54,21 @@ import com.lagradost.cloudstream3.utils.DataStoreHelper.getViewPos
 import com.lagradost.cloudstream3.utils.downloader.DownloadObjects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.EnumSet
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 class HomeViewModel : ViewModel() {
     companion object {
-        suspend fun getResumeWatching(): List<DataStoreHelper.ResumeWatchingResult>? {
+        suspend fun getLocalResumeWatching(): List<DataStoreHelper.ResumeWatchingResult> {
             val resumeWatching = withContext(Dispatchers.IO) {
                 getAllResumeStateIds()?.mapNotNull { id ->
                     getLastWatched(id)
                 }?.sortedBy { -it.updateTime }
             }
-            val resumeWatchingResult = withContext(Dispatchers.IO) {
+            return withContext(Dispatchers.IO) {
                 resumeWatching?.mapNotNull { resume ->
                     val headerCache = getKey<DownloadObjects.DownloadHeaderCached>(
                         DOWNLOAD_HEADER_CACHE,
@@ -103,10 +106,12 @@ class HomeViewModel : ViewModel() {
                         resume.season,
                         resume.isFromDownload
                     )
-                }
+                } ?: emptyList()
             }
-            return resumeWatchingResult
         }
+
+        suspend fun getResumeWatching(): List<DataStoreHelper.ResumeWatchingResult>? =
+            HsHistoryRepository.loadContinueWatching(::getLocalResumeWatching)
     }
 
     fun deleteResumeWatching() {
@@ -151,16 +156,24 @@ class HomeViewModel : ViewModel() {
     val resumeWatching: LiveData<List<SearchResponse>> = _resumeWatching
     val preview: LiveData<Resource<Pair<Boolean, List<LoadResponse>>>> = _preview
 
-    private fun loadResumeWatching() = viewModelScope.launchSafe {
-        val resumeWatchingResult = getResumeWatching()
-        if (isLayout(TV) && resumeWatchingResult != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ioSafe {
-                // this WILL crash on non tvs, so keep this inside a try catch
-                activity?.addProgramsToContinueWatching(resumeWatchingResult)
+    private val resumeLoadGeneration = AtomicLong(0L)
+    private var resumeLoadJob: Job? = null
+
+    private fun loadResumeWatching() {
+        val generation = resumeLoadGeneration.incrementAndGet()
+        resumeLoadJob?.cancel()
+        resumeLoadJob = viewModelScope.launchSafe {
+            val resumeWatchingResult = getResumeWatching() ?: return@launchSafe
+            if (resumeLoadGeneration.get() != generation || !isActive) return@launchSafe
+            if (isLayout(TV) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ioSafe {
+                    // this WILL crash on non tvs, so keep this inside a try catch
+                    activity?.addProgramsToContinueWatching(resumeWatchingResult)
+                }
             }
-        }
-        resumeWatchingResult?.let {
-            _resumeWatching.postValue(it)
+            if (resumeLoadGeneration.get() == generation && isActive) {
+                _resumeWatching.postValue(resumeWatchingResult)
+            }
         }
     }
 
@@ -209,13 +222,17 @@ class HomeViewModel : ViewModel() {
         _bookmarks.postValue(Pair(true, list))
     }
 
+    private val pageLoadGeneration = AtomicLong(0L)
     private var onGoingLoad: Job? = null
+    @Volatile var fixedProviderName: String? = null
     private var isCurrentlyLoadingName: String? = null
+    @Synchronized
     private fun loadAndCancel(api: MainAPI) {
         //println("loaded ${api.name}")
+        val generation = pageLoadGeneration.incrementAndGet()
         onGoingLoad?.cancel()
         isCurrentlyLoadingName = api.name
-        onGoingLoad = load(api)
+        onGoingLoad = load(api, generation)
     }
 
     data class ExpandableHomepageList(
@@ -316,31 +333,58 @@ class HomeViewModel : ViewModel() {
         }
     }
 
-    private fun load(api: MainAPI): Job = ioSafe {
-        repo = //if (api != null) {
-            APIRepository(api)
-        //} else {
-        //    autoloadRepo()
-        //}
+    private fun load(api: MainAPI, generation: Long): Job = ioSafe {
+        fun isCurrentLoad(): Boolean = isActive && pageLoadGeneration.get() == generation
+        if (!isCurrentLoad()) return@ioSafe
 
-        _apiName.postValue(repo?.name)
+        val currentRepo = APIRepository(api)
+        repo = currentRepo
+
+        _apiName.postValue(currentRepo.name)
         _randomItems.postValue(listOf())
 
-        if (repo?.hasMainPage != true) {
-            _page.postValue(Resource.Success(emptyMap()))
-            _preview.postValue(Resource.Failure(false, "No homepage"))
+        if (!currentRepo.hasMainPage) {
+            if (isCurrentLoad()) {
+                _page.postValue(Resource.Success(emptyMap()))
+                _preview.postValue(Resource.Failure(false, "No homepage"))
+            }
+            if (pageLoadGeneration.get() == generation) {
+                isCurrentlyLoadingName = null
+            }
             return@ioSafe
         }
 
-
+        if (!isCurrentLoad()) return@ioSafe
         _page.postValue(Resource.Loading())
         _preview.postValue(Resource.Loading())
         // cancel the current preview expand as that is no longer relevant
         addJob?.cancel()
 
-        when (val data = repo?.getMainPage(1, null)) {
+        val showBanner = fixedProviderName == null
+        var firstSection: Map<String, ExpandableHomepageList> = emptyMap()
+        val onFirstSection: ((com.lagradost.cloudstream3.HomePageResponse) -> Unit)? =
+            if (showBanner) null else { home ->
+                if (isCurrentLoad()) {
+                    val nextSection = home.items.mapNotNull { list ->
+                        val filtered = context?.filterHomePageListByFilmQuality(list) ?: list
+                        if (filtered.list.isEmpty()) null else list.name to ExpandableHomepageList(
+                            filtered.copy(list = CopyOnWriteArrayList(filtered.list)), 1, home.hasNext
+                        )
+                    }.toMap()
+                    if (nextSection.isNotEmpty() && isCurrentLoad()) {
+                        firstSection = nextSection
+                        expandable.clear()
+                        expandable.putAll(nextSection)
+                        _page.postValue(Resource.Success(nextSection))
+                    }
+                }
+            }
+        val data = currentRepo.getMainPage(1, onFirstSection = onFirstSection)
+        if (!isCurrentLoad()) return@ioSafe
+        when (data) {
             is Resource.Success -> {
                 try {
+                    if (!isCurrentLoad()) return@ioSafe
                     expandable.clear()
                     data.value.forEach { home ->
                         home?.items?.forEach { list ->
@@ -359,9 +403,13 @@ class HomeViewModel : ViewModel() {
 
                     val items = data.value.mapNotNull { it?.items }.flatten()
 
-
                     previewResponses.clear()
                     previewResponsesAdded.clear()
+
+                    if (!isCurrentLoad()) return@ioSafe
+                    // Post the catalog list immediately so the UI renders right away
+                    // instead of blocking on 3 sequential load() calls for preview banners.
+                    _page.postValue(Resource.Success(expandable.toMap()))
 
                     //val home = data.value
                     if (items.isNotEmpty()) {
@@ -375,17 +423,19 @@ class HomeViewModel : ViewModel() {
                                 context?.filterSearchResultByFilmQuality(currentList.shuffled())
                                     ?: currentList.shuffled()
 
-                            updatePreviewResponses(
+                            if (!isCurrentLoad()) return@ioSafe
+                            _randomItems.postValue(randomItems)
+                            currentShuffledList = randomItems
+
+                            if (showBanner && isCurrentLoad()) updatePreviewResponses(
                                 previewResponses,
                                 previewResponsesAdded,
                                 randomItems,
                                 3
                             )
-
-                            _randomItems.postValue(randomItems)
-                            currentShuffledList = randomItems
                         }
                     }
+                    if (!isCurrentLoad()) return@ioSafe
                     if (previewResponses.isEmpty()) {
                         _preview.postValue(
                             Resource.Failure(
@@ -396,23 +446,27 @@ class HomeViewModel : ViewModel() {
                     } else {
                         _preview.postValue(Resource.Success((previewResponsesAdded.size < currentShuffledList.size) to previewResponses))
                     }
-                    _page.postValue(Resource.Success(expandable))
                 } catch (e: Exception) {
-                    _randomItems.postValue(emptyList())
-                    logError(e)
+                    if (isCurrentLoad()) {
+                        _randomItems.postValue(emptyList())
+                        logError(e)
+                    }
                 }
             }
 
             is Resource.Failure -> {
+                if (!isCurrentLoad()) return@ioSafe
                 @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
-                _page.postValue(data!!)
+                if (firstSection.isEmpty()) _page.postValue(data!!)
                 @Suppress("UNNECESSARY_NOT_NULL_ASSERTION")
                 _preview.postValue(data!!)
             }
 
             else -> Unit
         }
-        isCurrentlyLoadingName = null
+        if (pageLoadGeneration.get() == generation) {
+            isCurrentlyLoadingName = null
+        }
     }
 
     fun click(callback: SearchClickCallback) {
@@ -436,15 +490,16 @@ class HomeViewModel : ViewModel() {
     }
 
     private fun afterPluginsLoaded(forceReload: Boolean) {
-        loadAndCancel(DataStoreHelper.currentHomePage, forceReload)
+        val fixed = fixedProviderName
+        loadAndCancel(fixed ?: DataStoreHelper.currentHomePage, forceReload && fixed == null)
     }
 
     private fun afterMainPluginsLoaded(unused: Boolean = false) {
-        loadAndCancel(DataStoreHelper.currentHomePage, false)
+        loadAndCancel(fixedProviderName ?: DataStoreHelper.currentHomePage, false)
     }
 
     private fun reloadHome(unused: Boolean = false) {
-        loadAndCancel(DataStoreHelper.currentHomePage, true)
+        loadAndCancel(fixedProviderName ?: DataStoreHelper.currentHomePage, true)
     }
 
     private fun reloadAccount(unused: Boolean = false) {

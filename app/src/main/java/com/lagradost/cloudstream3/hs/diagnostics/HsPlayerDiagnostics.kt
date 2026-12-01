@@ -7,7 +7,10 @@ import android.media.MediaCodecList
 import android.os.Build
 import android.os.Debug
 import android.os.SystemClock
+import android.util.Log
+import androidx.media3.common.PlaybackException
 import com.lagradost.cloudstream3.BuildConfig
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -20,6 +23,32 @@ object HsPlayerDiagnostics {
 
     @Volatile
     private var activeVideoDecoder: String = "Chưa phát video"
+
+    @Volatile
+    private var lastPlaybackFailure: String? = null
+
+    fun recordNoLinks(provider: String?) {
+        recordFailure(provider, "Không lấy được liên kết phát", null)
+    }
+
+    fun recordPlaybackFailure(provider: String?, url: String?, error: Throwable) {
+        val mediaError = error as? PlaybackException
+        val reason = when (mediaError?.errorCode ?: 0) {
+            in 2000..2999 -> "Không tải được dữ liệu video"
+            in 3000..3999 -> "Playlist hoặc định dạng video không hợp lệ"
+            in 4000..4999 -> "Không giải mã được video"
+            else -> "Lỗi trình phát"
+        }
+        val detail = mediaError?.errorCodeName ?: error.javaClass.simpleName
+        recordFailure(provider, "$reason ($detail)", url?.toHttpUrlOrNull()?.host)
+    }
+
+    private fun recordFailure(provider: String?, reason: String, host: String?) {
+        // Reports do not include request URLs, headers or exception messages.
+        val source = provider?.filter { it.isLetterOrDigit() || it in " -_." }?.take(80)
+        lastPlaybackFailure = listOfNotNull(source, host, reason).joinToString(" · ")
+        Log.w("HsPlayerDiagnostics", lastPlaybackFailure.orEmpty())
+    }
 
     fun markActivityReady() {
         firstActivityReadyMs.compareAndSet(0L, SystemClock.elapsedRealtime())
@@ -67,7 +96,8 @@ object HsPlayerDiagnostics {
         }.getOrElse { "Không đọc được: ${it.message}" }
 
         return buildString {
-            appendLine("HS Stream - Báo cáo chẩn đoán Q10")
+            appendLine("HS Stream - Báo cáo chẩn đoán")
+            appendLine("Lỗi phát gần nhất: ${lastPlaybackFailure ?: "Chưa ghi nhận"}")
             appendLine("Phiên bản: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("Biến thể Q10 Lite: ${BuildConfig.Q10_LITE}")
             appendLine("Thiết bị: ${Build.MANUFACTURER} ${Build.MODEL}")

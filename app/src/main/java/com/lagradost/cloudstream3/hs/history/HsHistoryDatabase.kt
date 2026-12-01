@@ -40,6 +40,9 @@ interface HsWatchHistoryDao {
     @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId AND stableKey = :key")
     suspend fun deleteByStableKey(ownerId: String, key: String)
 
+    @Query("SELECT * FROM hs_watch_history WHERE ownerId = :ownerId AND parentId = :parentId")
+    suspend fun byParentId(ownerId: String, parentId: Int): List<HsWatchHistory>
+
     @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId AND parentId = :parentId")
     suspend fun deleteByParentId(ownerId: String, parentId: Int)
 
@@ -48,9 +51,22 @@ interface HsWatchHistoryDao {
 
     @Query("DELETE FROM hs_watch_history WHERE ownerId = :ownerId")
     suspend fun deleteAll(ownerId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDeletion(item: HsHistoryDeletion)
+
+    @Query("SELECT * FROM hs_history_deletions WHERE ownerId = :ownerId ORDER BY deletedAt ASC")
+    suspend fun pendingDeletions(ownerId: String): List<HsHistoryDeletion>
+
+    @Query("DELETE FROM hs_history_deletions WHERE ownerId = :ownerId AND operationKey = :operationKey AND deletedAt = :deletedAt")
+    suspend fun acknowledgeDeletion(ownerId: String, operationKey: String, deletedAt: Long)
 }
 
-@Database(entities = [HsWatchHistory::class], version = 2, exportSchema = true)
+@Database(
+    entities = [HsWatchHistory::class, HsHistoryDeletion::class],
+    version = 3,
+    exportSchema = true,
+)
 abstract class HsHistoryDatabase : RoomDatabase() {
     abstract fun history(): HsWatchHistoryDao
 
@@ -109,12 +125,30 @@ abstract class HsHistoryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(database: SupportSQLiteDatabase) {
+                database.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS hs_history_deletions (
+                        ownerId TEXT NOT NULL,
+                        operationKey TEXT NOT NULL,
+                        stableKey TEXT,
+                        parentId INTEGER,
+                        clearAll INTEGER NOT NULL,
+                        deletedAt INTEGER NOT NULL,
+                        PRIMARY KEY(ownerId, operationKey)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun get(context: Context): HsHistoryDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 HsHistoryDatabase::class.java,
                 "hs-stream-history.db"
-            ).addMigrations(MIGRATION_1_2)
+            ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build().also { instance = it }
         }
     }

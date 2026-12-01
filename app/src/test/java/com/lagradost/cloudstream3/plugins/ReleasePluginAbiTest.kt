@@ -1,5 +1,7 @@
 package com.lagradost.cloudstream3.plugins
 
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -7,10 +9,28 @@ import java.util.zip.ZipFile
 
 class ReleasePluginAbiTest {
     @Test
+    fun `armeabi v7a split contains the same code and ARM runtime as universal`() {
+        val universal = releaseApk(
+            "stableStandard/release/app-stable-standard-universal-release.apk"
+        )
+        val armV7 = releaseApk(
+            "stableStandard/release/app-stable-standard-armeabi-v7a-release.apk"
+        )
+
+        val universalEntries = relevantArmEntries(universal)
+        val armEntries = relevantArmEntries(armV7)
+
+        assertEquals(universalEntries.keys, armEntries.keys)
+        armEntries.forEach { (name, bytes) ->
+            assertArrayEquals("ARMv7 entry differs from Universal: $name", universalEntries[name], bytes)
+        }
+    }
+
+    @Test
     fun `release apks preserve Kotlin runtime ABI required by cs3 plugins`() {
         val variants = listOf(
             "stableStandard/release/app-stable-standard-universal-release.apk",
-            "stableQ10Lite/release/app-stable-q10Lite-universal-release.apk"
+            "stableStandard/release/app-stable-standard-armeabi-v7a-release.apk",
         )
         val requiredDescriptors = listOf(
             "Lkotlin/collections/SetsKt;",
@@ -86,5 +106,22 @@ class ReleasePluginAbiTest {
             return true
         }
         return false
+    }
+
+    private fun releaseApk(relativePath: String): File = sequenceOf(
+        File(System.getProperty("user.dir"), "app/build/outputs/apk/$relativePath"),
+        File(System.getProperty("user.dir"), "build/outputs/apk/$relativePath"),
+    ).firstOrNull(File::isFile)
+        ?: error("Build release APK before running ABI comparison: $relativePath")
+
+    private fun relevantArmEntries(apk: File): Map<String, ByteArray> = ZipFile(apk).use { zip ->
+        zip.entries().asSequence()
+            .filter { entry ->
+                entry.name.matches(Regex("classes\\d*\\.dex")) ||
+                    entry.name.startsWith("lib/armeabi-v7a/")
+            }
+            .associate { entry ->
+                entry.name to zip.getInputStream(entry).use { stream -> stream.readBytes() }
+            }
     }
 }

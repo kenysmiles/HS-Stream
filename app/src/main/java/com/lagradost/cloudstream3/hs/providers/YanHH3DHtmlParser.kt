@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.hs.providers
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.json.JSONObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Base64
 
 internal object YanHH3DHtmlParser {
@@ -35,6 +36,7 @@ internal object YanHH3DHtmlParser {
     data class SourceItem(
         val name: String,
         val url: String,
+        val serverKey: String,
     )
 
     data class EpisodePage(
@@ -100,24 +102,39 @@ internal object YanHH3DHtmlParser {
             .select("#servers-content #list_sv .btn3dsv[data-src], #list_sv .btn3dsv[data-src]")
             .mapNotNull { link ->
                 val url = link.absolute("data-src")
-                if (url.isBlank()) null else SourceItem(
-                    name = link.text().trim().ifBlank { "YANHH3D" },
-                    url = url,
-                )
+                if (url.isBlank()) {
+                    null
+                } else {
+                    val displayName = link.text().trim().ifBlank { "YANHH3D" }
+                    val serverKey = link.attr("name").trim()
+                        .ifBlank { link.id().removePrefix("sv_").trim() }
+                        .ifBlank { displayName }
+                    SourceItem(
+                        name = displayName,
+                        url = url,
+                        serverKey = serverKey,
+                    )
+                }
             }
-            .distinctBy(SourceItem::url)
+            // YANHH3D can expose different server buttons through the same player wrapper.
+            // For example, 4K-/4K and 1080-/1080 may share data-src but select a
+            // different stream on the server side. Deduplicating by URL alone drops
+            // those choices from the player mirror list.
+            .distinctBy { source -> "${source.serverKey}|${source.name}|${source.url}" }
 
         return EpisodePage(episodes, sources)
     }
 
-    fun parsePlayerSources(html: String): List<String> {
+    fun parsePlayerSources(html: String, wrapperUrl: String? = null): List<String> {
         val document = Jsoup.parse(html)
         val obfuscatedSources = document.select("[data-obf]").mapNotNull { element ->
             val payload = element.attr("data-obf").trim()
             if (payload.isBlank()) return@mapNotNull null
             runCatching {
                 val json = String(Base64.getDecoder().decode(payload), Charsets.UTF_8)
-                JSONObject(json).optString("sU").trim().takeIf(String::isNotBlank)
+                val data = JSONObject(json)
+                // Only consider the advertised plain playlist. Even pU must be validated.
+                data.optString("pU").trim().takeIf(String::isNotBlank)
             }.getOrNull()
         }
 
@@ -130,7 +147,20 @@ internal object YanHH3DHtmlParser {
             pattern.findAll(script).map { match -> match.groupValues[1].decodeJavascriptUrl() }.toList()
         }
 
-        return (obfuscatedSources + javascriptSources)
+        val storage = wrapperUrl?.toHttpUrlOrNull()?.queryParameter("storage")
+            ?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) } ?: "drive"
+        val storageVariable = "${'$'}{storage}"
+        val templateSources = Regex("""\bm3u8Url\s*=\s*`([^`\r\n]+)`""")
+            .findAll(script).mapNotNull { match ->
+                val template = match.groupValues[1]
+                if (template.endsWith(".m3u8?storage=$storageVariable", ignoreCase = true)) {
+                    template.removeSuffix(storageVariable) + storage
+                } else {
+                    null
+                }
+            }.toList()
+
+        return (obfuscatedSources + javascriptSources + templateSources)
             .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
     }

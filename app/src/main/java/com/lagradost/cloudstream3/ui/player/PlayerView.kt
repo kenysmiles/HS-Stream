@@ -116,6 +116,7 @@ class PlayerView @JvmOverloads constructor(
         fun nextEpisode() {}
         fun prevEpisode() {}
         fun playerPositionChanged(position: Long, duration: Long) {}
+        fun playbackHistoryCheckpoint(isSeek: Boolean) {}
         fun playerStatusChanged() {}
         fun playerDimensionsLoaded(width: Int, height: Int) {}
         fun subtitlesChanged() {}
@@ -778,6 +779,7 @@ class PlayerView @JvmOverloads constructor(
                 position = event.toMs,
                 duration = event.durationMs
             )
+            is HistoryCheckpointEvent -> callbacks?.playbackHistoryCheckpoint(event.isSeek)
             is VideoEndedEvent -> {
                 // Only play next episode if autoplay is on (default).
                 val ctx = context

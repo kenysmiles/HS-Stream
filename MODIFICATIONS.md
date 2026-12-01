@@ -2,9 +2,41 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.4
+
+- gỡ quảng cáo đầu video và hộp thoại thông báo trên NGUONC (`HsEmbedPlayback`, `HsEmbedPlayerController`), cắt quảng cáo chèn giữa video trên KKPHIM (`KKPhimHlsSanitizer`), và tự động chuyển đổi tên miền dự phòng KKPHIM/NGUONC (`HsApiDomainResolver`);
+- ưu tiên tải danh sách **Xem tiếp** từ cơ sở dữ liệu tài khoản HS Stream khi đã đăng nhập (tự lùi về dữ liệu trên máy khi rỗng/mất mạng) và sửa triệt để lỗi đổi nguồn sang YANHH3D;
+- đồng bộ đám mây danh sách **Đã lưu / Yêu thích** (`HsBookmarkRepository`), gộp máy chủ chéo KKPHIM ↔ NGUONC, gợi ý bỏ qua giới thiệu từ cộng đồng và quản lý/ngắt kết nối thiết bị từ xa trong màn Tài khoản;
+- nâng cấp trình tự động cập nhật (`HsReleaseUpdater`) với thanh tiến trình tải MB/%, nút Hủy và kiểm tra an toàn vòng đời màn hình.
+
+## 2.0.3
+
+- hiển thị nút **Tập tiếp theo** ở thanh điều khiển dưới trên điện thoại, giả lập và TV khi còn tập tiếp theo, kể cả khi có nút bỏ qua intro hoặc quảng cáo;
+- tách thao tác lưu tiến độ vào Room khỏi gửi lên mạng, kiểm tra lại tài khoản đồng bộ và tải lịch sử theo trang khi đăng nhập trực tiếp;
+- thêm thông tin lỗi phát gần nhất và nút sao chép trong **Chẩn đoán trình phát**. Báo cáo ghi nguồn, tên miền và loại lỗi;
+- yêu cầu chứng chỉ HTTPS hợp lệ trong WebView phát phim. `play.php` kiểm tra tên miền và IP đích ở mỗi lần chuyển hướng;
+- chạy kiểm thử Android cho Standard trên pull request để kiểm tra nút chuyển tập, hàng Tiếp tục xem và bộ phân tích link YANHH3D.
+
+Khi đưa `play.php` lên hosting, có thể khai báo thêm các tên miền tin cậy bằng `HS_YANHH3D_WATCH_HOSTS` và `HS_YANHH3D_MEDIA_HOSTS` (phân cách bằng dấu phẩy). Dùng `HS_YANHH3D_PROXY_BASE` để cấu hình URL HTTPS công khai của script nếu thay đổi địa chỉ hosting.
+
 ## 2.0.2
 
-- sửa YANHH3D đổi tên miền: mặc định dùng `.love`, tự kiểm tra/chuyển miền, nhận cấu hình công khai từ Supabase và viết lại URL `.ac` cũ;
+- tự động cắt bỏ video quảng cáo chèn cắt ngang phim trên nguồn KKPHIM (`KKPhimHlsSanitizer`): lọc bỏ các khối segment quảng cáo chèn ngoài (như `/v9/<hash>/segment_*.ts`) ngay trong playlist `.m3u8` trước khi phát trên ExoPlayer, nối liền mạch thời gian phim mà vẫn giữ nguyên các đoạn cảnh phim thật trong `convertv9/`;
+- sửa lỗi nguồn NGUONC không phát được video khi `embed*.streamc.xyz` bật `Stream Guard R25` và Cloudflare Turnstile: chuyển luồng phát embed của NGUONC sang chế độ trình phát `WebView` hiển thị trực tiếp ngay trong màn hình Player (tự gỡ quảng cáo đầu video và tự đóng hộp thoại thông báo quảng cáo, hỗ trợ cookie bên thứ 3 chuẩn cho khung xác thực, chặn popup quảng cáo chuyển hướng, tích hợp `Bỏ qua giới thiệu` / `Bỏ qua quảng cáo`, chọn máy chủ/tập phim, điều khiển D-pad trên TV và đồng bộ Lịch sử xem);
+- tối ưu tốc độ tải danh sách và phát phim YANHH3D: cập nhật tên miền mặc định sang `https://yanhh3d.de`, dò tên miền song song có độ trễ bảo hiểm (hedged probing 350ms), tái sử dụng trang `/moi-cap-nhat?page=1` đã probe cho `getMainPage`, hiển thị ngay danh sách trang chủ trước khi tải 3 phim preview, nạp song song/caching trang tập phim và giải mã trực tiếp `pU` (`stream-plain`) kèm bộ lọc cắt bỏ header PNG giả (271 byte) trước gói MPEG-TS `0x47`;
+- làm lại đồng bộ Lịch sử theo tài khoản: tuần tự hóa ghi/xóa/tải, hàng đợi xóa bền vững khi mất mạng, dấu xóa Supabase chặn thiết bị cũ khôi phục phim đã xóa và chỉ nhận tiến độ mới hơn;
+- chụp tiến độ cuối ngay trước khi đổi tập, thoát hoặc giải phóng trình phát; Firestore cũ chỉ được nhập một lần để không làm sống lại lịch sử đã xóa;
+- thêm `Bỏ qua giới thiệu` và `Bỏ qua quảng cáo` vào menu nhấn giữ phim trong Lịch sử;
+- sửa điều hướng D-pad trên TV để đi được từ hàng nút phát tới hai nút cài đặt bỏ qua và qua lại giữa hai nút;
+- sửa triệt để lần đầu mở ứng dụng bấm phim YANHH3D từ Lịch sử báo `This provider does not exist`: đăng ký provider tích hợp ngay từ Application, đổi stable ID lịch sử về đúng tên API và nhận diện mọi URL `yanhh3d.*` trước cả khi dò tên miền hiện hành;
+- sửa lỗi Media3 `3002/2004 error source` của YANHH3D: ứng dụng không còn phát playlist `sU` mã hóa riêng; các server HLS 4K/1080 đi qua proxy chuẩn hóa playlist và segment, dùng OkHttp thay Cronet 15 giây và tự thử lại lỗi HTTP tạm thời; LINK2/HD tiếp tục dùng MP4 trực tiếp;
+- sửa YANHH3D bị gộp server cùng URL player trung gian: giữ riêng server theo cả tên và URL, nên các cặp `4K-`/`4K` và `1080-`/`1080` đều hiện đầy đủ;
+- sửa đóng gói ARMv7: bỏ cơ chế loại thư viện native dựa trên tên task Q10 có thể làm nhiễm bản Standard khi build nhiều biến thể cùng lúc; thêm kiểm thử đảm bảo DEX và runtime `armeabi-v7a` trong APK split giống Universal;
+- khôi phục hành vi menu trái TV: giữ layout TV tương thích với binding dùng chung, ngăn lỗi làm thanh menu bị cố định đè lên nội dung; thanh nguồn mới chỉ hiển thị trên điện thoại;
+- thêm thanh nguồn YANHH3D và KKPHIM trên giao diện điện thoại dọc; điện thoại ngang tiếp tục dùng hai mục tương ứng trong menu cạnh;
+- sửa trình phát lấy nhầm thời gian của tập trước khi chuyển tập: khóa yêu cầu tiếp tục xem nay có `episodeId`, chỉ áp vị trí đồng bộ khi đúng tập và bỏ callback cũ trả về sau khi đã chuyển tập;
+- cập nhật bộ dò tên miền YANHH3D sang `.pw`, ghi nhớ tên miền hoạt động, tự lấy địa chỉ mới từ `bit.ly/yanhh3d` khi các tên miền đã biết đều lỗi và thêm ô nhập tên miền thủ công trong Cài đặt > Nguồn phim;
+- sửa YANHH3D đổi tên miền: tự kiểm tra/chuyển miền, nhận cấu hình công khai từ Supabase và viết lại URL tên miền cũ;
 - hiển thị nhãn tập trên poster YANHH3D từ `movies.ep_text`, có đối chiếu tiêu đề không dấu và cache dữ liệu Supabase;
 - thêm tùy chọn bật/tắt đồng hồ góc phải trong cài đặt trình phát, dùng `TextClock` không nhận focus/click;
 - sửa KKPHIM theo endpoint chính thức, chặn phản hồi không phải JSON và tự dùng trang danh sách dự phòng khi API lỗi;

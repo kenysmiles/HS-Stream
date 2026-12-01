@@ -33,10 +33,12 @@
     <string name="hs_firebase_account_key">hs_firebase_account</string>
     <string name="hs_firebase_account_title">Tài khoản HS Stream</string>
     <string name="hs_firebase_account_summary">Google, email và ghép tài khoản cho máy chiếu</string>
-    <string name="hs_q10_diagnostics">Chẩn đoán Q10</string>
+    <string name="hs_q10_diagnostics">Chẩn đoán trình phát</string>
     <string name="hs_q10_diagnostics_summary">RAM, codec, buffering và dropped frames</string>
     <string name="hs_refresh_report">Làm mới</string>
     <string name="hs_share_report">Xuất báo cáo</string>
+    <string name="hs_copy_diagnostics">Sao chép</string>
+    <string name="hs_diagnostics_copied">Đã sao chép báo cáo chẩn đoán</string>
     <string name="hs_skip_ad">Bỏ qua quảng cáo</string>
     <string name="hs_skip_intro">Bỏ qua giới thiệu</string>
     <string name="hs_skip_settings_title">Cài đặt bỏ qua</string>
@@ -809,4 +811,8 @@
     </plurals>
     <string name="player_is_live">Live</string>
 
+    <string name="yanhh3d_manual_domain_title">YANHH3D domain</string>
+    <string name="yanhh3d_manual_domain_dialog_title">Enter the current YANHH3D domain</string>
+    <string name="yanhh3d_manual_domain_summary_auto">Automatically checks redirects and fallback domains</string>
+    <string name="yanhh3d_manual_domain_invalid">Enter a valid YANHH3D HTTPS domain</string>
 </resources>

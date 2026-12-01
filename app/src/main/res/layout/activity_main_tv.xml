@@ -24,7 +24,7 @@
             app:layout_constraintTop_toTopOf="parent"
             app:navGraph="@navigation/mobile_navigation" />
 
-        <com.google.android.material.navigationrail.NavigationRailView
+        <com.lagradost.cloudstream3.ui.HsNavigationRailView
             android:id="@+id/nav_rail_view"
             android:layout_width="wrap_content"
             android:layout_height="match_parent"
@@ -55,7 +55,7 @@
 
             <include layout="@layout/rail_footer" />
 
-        </com.google.android.material.navigationrail.NavigationRailView>
+        </com.lagradost.cloudstream3.ui.HsNavigationRailView>
 
         <com.google.android.material.bottomnavigation.BottomNavigationView
             android:id="@+id/nav_view"
@@ -71,6 +71,37 @@
             app:layout_constraintLeft_toLeftOf="parent"
             app:layout_constraintRight_toRightOf="parent"
             app:menu="@menu/bottom_nav_menu" />
+
+        <!--
+            ActivityMainBinding is also bound to this TV root at runtime. Keep the phone-only
+            source controls present but hidden so binding succeeds and the TV rail can retain
+            its original expand/collapse and content-margin behavior.
+        -->
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/hs_source_nav_container"
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:visibility="gone"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintStart_toStartOf="parent">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hs_source_yanhh3d"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hs_source_kkphim"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/hs_source_nguonc"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone" />
+        </com.google.android.material.button.MaterialButtonToggleGroup>
 
         <LinearLayout
             android:id="@+id/cast_mini_controller_holder"

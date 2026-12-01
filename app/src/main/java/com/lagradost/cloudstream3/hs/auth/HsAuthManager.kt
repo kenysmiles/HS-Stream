@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.hs.auth
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.util.Patterns
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
@@ -9,6 +10,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.hs.bookmarks.HsBookmarkRepository
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.hs.supabase.HsSupabaseClient
@@ -48,9 +50,14 @@ object HsAuthManager {
         ?.takeUnless { it.isAnonymous || isLegacyPairingDevice(it.uid) }
         ?.uid
 
-    fun currentPairingDeviceCredentials(): HsPairingDeviceCredentials? {
-        if (linkedOwnerUid() == null) return null
-        return readDeviceCredentials()
+    fun currentPairingDeviceCredentials(expectedOwner: String? = null): HsPairingDeviceCredentials? {
+        if (!::appContext.isInitialized) return null
+        val state = preferences().all
+        val owner = state[LINKED_OWNER] as? String ?: return null
+        if (owner.isBlank() || (expectedOwner != null && owner != expectedOwner)) return null
+        val id = (state[PAIRING_DEVICE_ID] as? String)?.takeIf(String::isNotBlank) ?: return null
+        val secret = (state[PAIRING_DEVICE_SECRET] as? String)?.takeIf(String::isNotBlank) ?: return null
+        return HsPairingDeviceCredentials(id, secret)
     }
 
     fun isAccountSignedIn(): Boolean = currentSignedInAccountUid() != null
@@ -127,7 +134,7 @@ object HsAuthManager {
     }
 
     fun signOut() {
-        pairingWatchJob?.cancel()
+        stopPairingWatch()
         val linkedCredentials = currentPairingDeviceCredentials()
         if (linkedCredentials != null) {
             scope.launch {
@@ -140,19 +147,39 @@ object HsAuthManager {
         clearLinkedOwner()
         auth.signOut()
         HsHistoryRepository.onAccountChanged()
+        HsBookmarkRepository.onAccountChanged()
+    }
+
+    fun stopPairingWatch() {
+        pairingWatchJob?.cancel()
+        pairingWatchJob = null
+    }
+
+    @Synchronized
+    fun onRemoteDeviceUnlinked() {
+        if (linkedOwnerUid() == null) return
+        stopPairingWatch()
+        clearLinkedOwner()
+        HsHistoryRepository.onAccountChanged()
+        HsBookmarkRepository.onAccountChanged()
     }
 
     fun createPairingCode(callback: (Result<String>) -> Unit) {
+        if (linkedOwnerUid() != null) {
+            callback(Result.failure(IllegalStateException("Hãy ngắt liên kết thiết bị trước khi ghép mã mới")))
+            return
+        }
         if (!HsSupabaseClient.isConfigured) {
             callback(Result.failure(IllegalStateException("Chưa cấu hình Supabase cho mã đăng nhập")))
             return
         }
         val credentials = getOrCreateDeviceCredentials()
-        pairingWatchJob?.cancel()
+        stopPairingWatch()
         scope.launch {
             HsSupabaseClient.createPairingCode(
                 credentials.deviceId,
                 credentials.deviceSecret,
+                deviceLabel(),
             ).onSuccess { code ->
                 callback(Result.success(code))
                 watchPairingCode(code, credentials, callback)
@@ -176,10 +203,46 @@ object HsAuthManager {
                 if (!ownerUid.isNullOrBlank()) {
                     preferences().edit().putString(LINKED_OWNER, ownerUid).apply()
                     HsHistoryRepository.onAccountChanged()
+                    HsBookmarkRepository.onAccountChanged()
                     callback(Result.success(ownerUid))
                     return@launch
                 }
             }
+        }
+    }
+
+    fun sendPasswordReset(email: String, callback: (Result<Unit>) -> Unit) {
+        val normalizedEmail = email.trim()
+        if (normalizedEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(normalizedEmail).matches()) {
+            callback(Result.failure(IllegalArgumentException("Vui lòng nhập email hợp lệ trước khi đặt lại mật khẩu")))
+            return
+        }
+        auth.sendPasswordResetEmail(normalizedEmail)
+            .addOnSuccessListener { callback(Result.success(Unit)) }
+            .addOnFailureListener {
+                callback(Result.failure(friendlyEmailAuthError(it, creatingAccount = false)))
+            }
+    }
+
+    fun listLinkedDevices(callback: (Result<List<HsSupabaseClient.LinkedDeviceInfo>>) -> Unit) {
+        val ownerUid = currentSignedInAccountUid()
+        if (ownerUid == null) {
+            callback(Result.failure(IllegalStateException("Cần đăng nhập tài khoản trước")))
+            return
+        }
+        scope.launch {
+            callback(HsSupabaseClient.fetchLinkedDevices(ownerUid))
+        }
+    }
+
+    fun revokeLinkedDevice(deviceId: String, callback: (Result<Unit>) -> Unit) {
+        val ownerUid = currentSignedInAccountUid()
+        if (ownerUid == null) {
+            callback(Result.failure(IllegalStateException("Cần đăng nhập tài khoản trước")))
+            return
+        }
+        scope.launch {
+            callback(HsSupabaseClient.revokeLinkedDevice(ownerUid, deviceId))
         }
     }
 
@@ -205,7 +268,11 @@ object HsAuthManager {
 
     private fun clearLinkedOwner() {
         if (::appContext.isInitialized) {
-            preferences().edit().remove(LINKED_OWNER).apply()
+            preferences().edit()
+                .remove(LINKED_OWNER)
+                .remove(PAIRING_DEVICE_ID)
+                .remove(PAIRING_DEVICE_SECRET)
+                .apply()
         }
     }
 
@@ -246,7 +313,19 @@ object HsAuthManager {
 
     private fun syncHistoryAfterLogin() {
         HsHistoryRepository.onAccountChanged()
+        HsBookmarkRepository.onAccountChanged()
         HsSkipSettingsRepository.syncAccountSettings()
+    }
+
+    private fun deviceLabel(): String? {
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        val combined = when {
+            model.isBlank() -> manufacturer
+            manufacturer.isBlank() || model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "$manufacturer $model"
+        }
+        return combined.trim().takeIf(String::isNotBlank)?.take(80)
     }
 
     private fun emailInputError(

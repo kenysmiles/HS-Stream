@@ -35,7 +35,7 @@ object HsSupabaseClient {
             "${BuildConfig.SUPABASE_URL}/rest/v1/hs_provider_domains" +
                 "?provider_id=eq.$encodedProviderId&select=domains&limit=1",
             headers = headers + mapOf("Accept" to "application/json"),
-            timeout = 5,
+            timeout = 3,
         )
         if (!response.isSuccessful) return@runCatching emptyList()
         val domains = JSONArray(response.text)
@@ -50,7 +50,7 @@ object HsSupabaseClient {
     }.getOrDefault(emptyList())
 
     suspend fun fetchMovieEpisodeTexts(source: String): Map<String, String> {
-        val normalizedSource = source.trim().lowercase()
+        val normalizedSource = source.trim().lowercase().removePrefix("builtin://hs-stream/")
         if (normalizedSource.isBlank()) return emptyMap()
         val now = System.currentTimeMillis()
         movieEpisodeTextCache[normalizedSource]
@@ -72,14 +72,27 @@ object HsSupabaseClient {
         }
     }
 
-    suspend fun createPairingCode(deviceId: String, deviceSecret: String): Result<String> =
-        rpc(
-            function = "hs_create_pairing_code",
-            body = mapOf("p_device_id" to deviceId, "p_device_secret" to deviceSecret),
-        ).mapCatching { raw ->
+    suspend fun createPairingCode(
+        deviceId: String,
+        deviceSecret: String,
+        deviceName: String? = null,
+    ): Result<String> {
+        val baseBody = mapOf("p_device_id" to deviceId, "p_device_secret" to deviceSecret)
+        val result = if (!deviceName.isNullOrBlank()) {
+            rpc(
+                function = "hs_create_pairing_code",
+                body = baseBody + mapOf("p_device_name" to deviceName),
+            ).recoverCatching {
+                rpc(function = "hs_create_pairing_code", body = baseBody).getOrThrow()
+            }
+        } else {
+            rpc(function = "hs_create_pairing_code", body = baseBody)
+        }
+        return result.mapCatching { raw ->
             scalarString(raw)?.takeIf { it.length == 6 && it.all(Char::isDigit) }
                 ?: error("Supabase không trả về mã ghép hợp lệ")
         }
+    }
 
     suspend fun pollPairingCode(
         code: String,
@@ -96,20 +109,10 @@ object HsSupabaseClient {
 
     suspend fun approvePairingCode(code: String): Result<Unit> = runCatching {
         val headers = publicHeaders() ?: error("Chưa cấu hình Supabase")
-        val firebaseToken = firebaseIdToken()
-            ?: error("Phiên đăng nhập HS Stream đã hết hạn. Hãy đăng nhập lại.")
-        val response = app.post(
-            "${BuildConfig.SUPABASE_URL}/functions/v1/hs-approve-pairing",
-            headers = headers + mapOf(
-                "Content-Type" to "application/json",
-                "Accept" to "application/json",
-            ),
-            json = mapOf(
-                "code" to code,
-                // Deliberately kept out of Authorization: Supabase's gateway must not try to
-                // validate a Firebase token with Supabase signing keys before our handler runs.
-                "firebase_token" to firebaseToken,
-            ),
+        val response = postWithFirebaseTokenRetry(
+            url = "${BuildConfig.SUPABASE_URL}/functions/v1/hs-approve-pairing",
+            headers = headers,
+            baseBody = mapOf("code" to code),
         )
         if (!response.isSuccessful) {
             val message = runCatching {
@@ -124,28 +127,56 @@ object HsSupabaseClient {
         body = mapOf("p_device_id" to deviceId, "p_device_secret" to deviceSecret),
     ).isSuccess
 
-    suspend fun upsertHistory(row: Map<String, Any?>): Boolean =
+    suspend fun upsertHistory(ownerId: String, row: Map<String, Any?>): Boolean =
         accountSync(
             action = "history_upsert",
             body = mapOf("row" to row),
+            expectedOwner = ownerId,
         ).isSuccess
 
-    suspend fun fetchHistory(): JSONArray? = accountSync(
-        action = "history_fetch",
-    ).getOrNull()?.optJSONArray("rows")
+    data class HistorySnapshot(val rows: JSONArray, val complete: Boolean)
+
+    suspend fun fetchHistory(ownerId: String): HistorySnapshot? {
+        val rows = JSONArray()
+        var cursor: String? = null
+        repeat(100) {
+            val page = accountSync(
+                action = "history_fetch",
+                body = buildMap {
+                    put("paged", true)
+                    cursor?.let { put("after_key", it) }
+                },
+                expectedOwner = ownerId,
+            ).getOrNull() ?: return null
+            val pageRows = page.optJSONArray("rows") ?: return null
+            for (index in 0 until pageRows.length()) rows.put(pageRows.get(index))
+
+            // Legacy server responses have no indication that all rows were returned.
+            if (!page.has("next_cursor")) return HistorySnapshot(rows, complete = false)
+            if (page.isNull("next_cursor")) return HistorySnapshot(rows, complete = true)
+            val next = page.optString("next_cursor")
+            if (next.isBlank() || next == cursor) return HistorySnapshot(rows, complete = false)
+            cursor = next
+        }
+        return HistorySnapshot(rows, complete = false)
+    }
 
     suspend fun deleteHistory(
+        ownerId: String,
         stableKey: String? = null,
         parentId: Int? = null,
         mediaId: String? = null,
         clearAll: Boolean = false,
+        deletedAt: Long = System.currentTimeMillis(),
     ): Boolean = accountSync(
         action = "history_delete",
+        expectedOwner = ownerId,
         body = buildMap {
             stableKey?.let { put("stable_key", it) }
             parentId?.let { put("parent_id", it) }
             mediaId?.let { put("media_id", it) }
             if (clearAll) put("clear_all", true)
+            put("deleted_at", deletedAt)
         },
     ).isSuccess
 
@@ -169,6 +200,7 @@ object HsSupabaseClient {
         parentId: Int? = null,
         mediaId: String? = null,
         clearAll: Boolean = false,
+        deletedAt: Long = System.currentTimeMillis(),
     ): Boolean = rpc(
         function = "hs_device_delete_history",
         body = buildMap {
@@ -178,6 +210,7 @@ object HsSupabaseClient {
             parentId?.let { put("p_parent_id", it) }
             mediaId?.let { put("p_media_id", it) }
             if (clearAll) put("p_clear_all", true)
+            put("p_deleted_at", deletedAt)
         },
     ).isSuccess
 
@@ -225,25 +258,133 @@ object HsSupabaseClient {
         ),
     ).getOrNull()?.let(::jsonArray)
 
+    suspend fun fetchCommunitySkipSettings(movieId: String): JSONObject? {
+        val raw = rpc(
+            function = "hs_get_community_skip_settings",
+            body = mapOf("p_movie_id" to movieId),
+        ).getOrNull()?.trim() ?: return null
+        if (raw.isEmpty() || raw == "null") return null
+        return runCatching {
+            when (val parsed = JSONTokener(raw).nextValue()) {
+                is JSONObject -> parsed
+                is String -> JSONObject(parsed)
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchBookmarks(ownerId: String): JSONArray? =
+        accountSync(
+            action = "bookmarks_fetch",
+            expectedOwner = ownerId,
+        ).getOrNull()?.optJSONArray("rows")
+
+    suspend fun upsertBookmark(ownerId: String, row: Map<String, Any?>): Boolean =
+        accountSync(
+            action = "bookmarks_upsert",
+            body = mapOf("row" to row),
+            expectedOwner = ownerId,
+        ).isSuccess
+
+    suspend fun deleteBookmark(
+        ownerId: String,
+        bookmarkKey: String,
+        deletedAt: Long = System.currentTimeMillis(),
+    ): Boolean = accountSync(
+        action = "bookmarks_delete",
+        expectedOwner = ownerId,
+        body = mapOf(
+            "bookmark_key" to bookmarkKey,
+            "deleted_at" to deletedAt,
+        ),
+    ).isSuccess
+
+    suspend fun fetchBookmarksForDevice(deviceId: String, deviceSecret: String): JSONArray? =
+        rpc(
+            function = "hs_device_fetch_bookmarks",
+            body = mapOf("p_device_id" to deviceId, "p_device_secret" to deviceSecret),
+        ).getOrNull()?.let(::jsonArray)
+
+    suspend fun upsertBookmarkForDevice(
+        deviceId: String,
+        deviceSecret: String,
+        row: Map<String, Any?>,
+    ): Boolean = rpc(
+        function = "hs_device_upsert_bookmark",
+        body = mapOf(
+            "p_device_id" to deviceId,
+            "p_device_secret" to deviceSecret,
+            "p_row" to row,
+        ),
+    ).isSuccess
+
+    suspend fun deleteBookmarkForDevice(
+        deviceId: String,
+        deviceSecret: String,
+        bookmarkKey: String,
+        deletedAt: Long = System.currentTimeMillis(),
+    ): Boolean = rpc(
+        function = "hs_device_delete_bookmark",
+        body = mapOf(
+            "p_device_id" to deviceId,
+            "p_device_secret" to deviceSecret,
+            "p_bookmark_key" to bookmarkKey,
+            "p_deleted_at" to deletedAt,
+        ),
+    ).isSuccess
+
+    data class LinkedDeviceInfo(
+        val deviceId: String,
+        val deviceName: String?,
+        val authorizedAt: String?,
+        val lastSeenAt: String?,
+    )
+
+    suspend fun fetchLinkedDevices(ownerId: String): Result<List<LinkedDeviceInfo>> =
+        accountSync(action = "devices_list", expectedOwner = ownerId).map { result ->
+            val devices = result.optJSONArray("devices") ?: return@map emptyList()
+            buildList {
+                repeat(devices.length()) { index ->
+                    val obj = devices.optJSONObject(index) ?: return@repeat
+                    val id = obj.optString("device_id").takeIf(String::isNotBlank) ?: return@repeat
+                    add(
+                        LinkedDeviceInfo(
+                            deviceId = id,
+                            deviceName = obj.optString("device_name").takeIf {
+                                it.isNotBlank() && it != "null"
+                            },
+                            authorizedAt = obj.optString("authorized_at").takeIf {
+                                it.isNotBlank() && it != "null"
+                            },
+                            lastSeenAt = obj.optString("last_seen_at").takeIf {
+                                it.isNotBlank() && it != "null"
+                            },
+                        )
+                    )
+                }
+            }
+        }
+
+    suspend fun revokeLinkedDevice(ownerId: String, deviceId: String): Result<Unit> =
+        accountSync(
+            action = "devices_revoke",
+            body = mapOf("device_id" to deviceId),
+            expectedOwner = ownerId,
+        ).map { Unit }
+
     private suspend fun accountSync(
         action: String,
         body: Map<String, Any?> = emptyMap(),
+        expectedOwner: String? = null,
     ): Result<JSONObject> = runCatching {
         val headers = publicHeaders() ?: error("Chưa cấu hình Supabase")
-        val firebaseToken = firebaseIdToken()
-            ?: error("Phiên đăng nhập HS Stream đã hết hạn. Hãy đăng nhập lại.")
-        val response = app.post(
-            "${BuildConfig.SUPABASE_URL}/functions/v1/hs-account-sync",
-            headers = headers + mapOf(
-                "Content-Type" to "application/json",
-                "Accept" to "application/json",
-            ),
-            json = body + mapOf(
-                "action" to action,
-                // Firebase tokens are verified inside the function. They must not be put in
-                // Authorization because the Supabase gateway only accepts Supabase JWTs there.
-                "firebase_token" to firebaseToken,
-            ),
+        val response = postWithFirebaseTokenRetry(
+            url = "${BuildConfig.SUPABASE_URL}/functions/v1/hs-account-sync",
+            headers = headers,
+            baseBody = body +
+                (expectedOwner?.let { mapOf("expected_owner" to it) } ?: emptyMap()) +
+                mapOf("action" to action),
+            expectedOwner = expectedOwner,
         )
         if (!response.isSuccessful) {
             val message = runCatching {
@@ -252,6 +393,39 @@ object HsSupabaseClient {
             error(message ?: "Không đồng bộ được tài khoản (${response.okhttpResponse.code})")
         }
         JSONObject(response.text)
+    }
+
+    private suspend fun postWithFirebaseTokenRetry(
+        url: String,
+        headers: Map<String, String>,
+        baseBody: Map<String, Any?>,
+        expectedOwner: String? = null,
+    ) = run {
+        suspend fun send(forceRefresh: Boolean) = run {
+            val firebaseToken = firebaseIdToken(expectedOwner, forceRefresh = forceRefresh)
+                ?: error("Phiên đăng nhập HS Stream đã hết hạn. Hãy đăng nhập lại.")
+            check(expectedOwner == null || HsAuthManager.currentSignedInAccountUid() == expectedOwner) {
+                "Tài khoản đồng bộ đã thay đổi"
+            }
+            app.post(
+                url,
+                headers = headers + mapOf(
+                    "Content-Type" to "application/json",
+                    "Accept" to "application/json",
+                ),
+                // Firebase tokens are verified inside the function. They must not be put in
+                // Authorization because the Supabase gateway only accepts Supabase JWTs there.
+                json = baseBody + mapOf("firebase_token" to firebaseToken),
+            )
+        }
+
+        val initial = send(forceRefresh = false)
+        if (initial.okhttpResponse.code == 401) {
+            initial.okhttpResponse.close()
+            send(forceRefresh = true)
+        } else {
+            initial
+        }
     }
 
     private suspend fun rpc(
@@ -268,8 +442,16 @@ object HsSupabaseClient {
             json = body,
         )
         if (!response.isSuccessful) {
+            val rawError = response.text
+            if (function.startsWith("hs_device_") &&
+                (response.okhttpResponse.code in setOf(401, 403) ||
+                    rawError.contains("Thiết bị chưa được liên kết") ||
+                    rawError.contains("28000"))
+            ) {
+                HsAuthManager.onRemoteDeviceUnlinked()
+            }
             val message = runCatching {
-                JSONObject(response.text).optString("message").takeIf(String::isNotBlank)
+                JSONObject(rawError).optString("message").takeIf(String::isNotBlank)
             }.getOrNull()
             error(message ?: "Không kết nối được máy chủ (${response.okhttpResponse.code})")
         }
@@ -288,7 +470,7 @@ object HsSupabaseClient {
                     "&order=updated_at.desc.nullslast" +
                     "&limit=1000",
                 headers = headers + mapOf("Accept" to "application/json"),
-                timeout = 7,
+                timeout = 4,
             )
             if (!response.isSuccessful) return@runCatching emptyMap()
 
@@ -310,14 +492,18 @@ object HsSupabaseClient {
         return mapOf("apikey" to BuildConfig.SUPABASE_PUBLISHABLE_KEY)
     }
 
-    private suspend fun firebaseIdToken(): String? = suspendCancellableCoroutine { continuation ->
+    private suspend fun firebaseIdToken(
+        expectedOwner: String? = null,
+        forceRefresh: Boolean = false,
+    ): String? = suspendCancellableCoroutine { continuation ->
         val user = FirebaseAuth.getInstance().currentUser
-            ?.takeIf { HsAuthManager.currentSignedInAccountUid() == it.uid }
+            ?.takeIf { HsAuthManager.currentSignedInAccountUid() == it.uid &&
+                (expectedOwner == null || expectedOwner == it.uid) }
         if (user == null) {
             continuation.resume(null)
             return@suspendCancellableCoroutine
         }
-        user.getIdToken(false)
+        user.getIdToken(forceRefresh)
             .addOnSuccessListener { result ->
                 if (continuation.isActive) continuation.resume(result.token)
             }

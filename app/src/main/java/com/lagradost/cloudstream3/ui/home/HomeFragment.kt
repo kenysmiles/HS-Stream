@@ -88,7 +88,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 ) {
     companion object {
         const val HS_PROVIDER_ARGUMENT = "hs_provider_name"
-        private val menuOnlyProviders = setOf("YANHH3D", "KKPHIM")
+        private val menuOnlyProviders = setOf("YANHH3D", "KKPHIM", "NGUONC")
 
         // Used for configuration changed events to fix any popups that are not attached to a fragment
         val configEvent = EmptyEvent()
@@ -577,6 +577,21 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         return super.onCreateView(inflater, container, savedInstanceState)
     }
 
+    override fun onResume() {
+        super.onResume()
+        val fixed = fixedProviderName
+        homeViewModel.fixedProviderName = fixed
+        if (fixed != null &&
+            (homeViewModel.apiName.value != fixed || homeViewModel.page.value is Resource.Failure)
+        ) {
+            homeViewModel.loadAndCancel(
+                fixed,
+                forceReload = homeViewModel.page.value is Resource.Failure,
+                fromUI = false,
+            )
+        }
+    }
+
     override fun onDestroyView() {
         (activity as? ComponentActivity)?.detachBackPressedCallback("HomeFragment_BackPress")
         bottomSheetDialog?.ownHide()
@@ -638,6 +653,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
     @SuppressLint("SetTextI18n")
     override fun onBindingCreated(binding: FragmentHomeBinding) {
+        homeViewModel.fixedProviderName = fixedProviderName
         context?.let { HomeChildItemAdapter.updatePosterSize(it) }
         (activity as? ComponentActivity)?.attachBackPressedCallback("HomeFragment_BackPress") {
             handleTvBackPress(this)
@@ -668,7 +684,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
             }
 
             homeMasterAdapter = HomeParentItemAdapterPreview(
-                homeViewModel, accountViewModel
+                homeViewModel, accountViewModel, showBanner = fixedProviderName == null
             )
             homeMasterRecycler.setRecycledViewPool(ParentItemAdapter.sharedPool)
             homeMasterRecycler.adapter = homeMasterAdapter
@@ -750,6 +766,9 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
 
         observe(homeViewModel.apiName) { apiName ->
+            if (fixedProviderName != null && apiName != fixedProviderName) {
+                return@observe
+            }
             currentApiName = apiName
             binding.apply {
                 homeApiFab.text = apiName
@@ -760,6 +779,12 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
         }
 
         observe(homeViewModel.page) { data ->
+            if (fixedProviderName != null &&
+                homeViewModel.apiName.value != null &&
+                homeViewModel.apiName.value != fixedProviderName
+            ) {
+                return@observe
+            }
             binding.apply {
                 when (data) {
                     is Resource.Success -> {
@@ -895,7 +920,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
 
         homeViewModel.reloadStored()
         fixedProviderName?.let { providerName ->
-            homeViewModel.loadAndCancel(providerName, forceReload = true, fromUI = false)
+            homeViewModel.loadAndCancel(providerName, forceReload = false, fromUI = false)
         } ?: run {
             val storedProvider = DataStoreHelper.currentHomePage
             val provider = if (storedProvider in menuOnlyProviders) noneApi.name else storedProvider
@@ -959,6 +984,7 @@ class HomeFragment : BaseFragment<FragmentHomeBinding>(
                 val menuId = when (fixedProviderName) {
                     "YANHH3D" -> R.id.navigation_yanhh3d
                     "KKPHIM" -> R.id.navigation_kkphim
+                    "NGUONC" -> R.id.navigation_nguonc
                     else -> R.id.navigation_home
                 }
                 activity?.findViewById<View>(menuId)?.requestFocus()

@@ -20,6 +20,7 @@ import com.lagradost.cloudstream3.Score
 import com.lagradost.cloudstream3.SearchQuality
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.hs.bookmarks.HsBookmarkRepository
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.syncproviders.AccountManager
 import com.lagradost.cloudstream3.syncproviders.SyncAPI
@@ -484,9 +485,16 @@ object DataStoreHelper {
 
     fun deleteBookmarkedData(id: Int?) {
         if (id == null) return
+        val prevBookmark = getBookmarkedData(id)
+        val prevFavorite = getFavoritesData(id)
         AccountManager.localListApi.requireLibraryRefresh = true
         removeKey("$currentAccount/$RESULT_WATCH_STATE", id.toString())
         removeKey("$currentAccount/$RESULT_WATCH_STATE_DATA", id.toString())
+        HsBookmarkRepository.onLocalStateMutated(
+            id = id,
+            previousBookmark = prevBookmark,
+            previousFavorite = prevFavorite,
+        )
     }
 
     fun getAllResumeStateIds(): List<Int>? {
@@ -581,6 +589,7 @@ object DataStoreHelper {
         if (id == null) return
         setKey("$currentAccount/$RESULT_WATCH_STATE_DATA", id.toString(), data)
         AccountManager.localListApi.requireLibraryRefresh = true
+        HsBookmarkRepository.onLocalStateMutated(id = id, previousBookmark = data)
     }
 
     fun getBookmarkedData(id: Int?): BookmarkedData? {
@@ -637,14 +646,22 @@ object DataStoreHelper {
 
     fun removeFavoritesData(id: Int?) {
         if (id == null) return
+        val prevBookmark = getBookmarkedData(id)
+        val prevFavorite = getFavoritesData(id)
         AccountManager.localListApi.requireLibraryRefresh = true
         removeKey("$currentAccount/$RESULT_FAVORITES_STATE_DATA", id.toString())
+        HsBookmarkRepository.onLocalStateMutated(
+            id = id,
+            previousBookmark = prevBookmark,
+            previousFavorite = prevFavorite,
+        )
     }
 
     fun setFavoritesData(id: Int?, data: FavoritesData) {
         if (id == null) return
         setKey("$currentAccount/$RESULT_FAVORITES_STATE_DATA", id.toString(), data)
         AccountManager.localListApi.requireLibraryRefresh = true
+        HsBookmarkRepository.onLocalStateMutated(id = id, previousFavorite = data)
     }
 
     fun getFavoritesData(id: Int?): FavoritesData? {
@@ -750,6 +767,7 @@ object DataStoreHelper {
             deleteBookmarkedData(id)
         } else {
             setKey("$currentAccount/$RESULT_WATCH_STATE", id.toString(), status)
+            HsBookmarkRepository.onLocalStateMutated(id = id)
         }
     }
 

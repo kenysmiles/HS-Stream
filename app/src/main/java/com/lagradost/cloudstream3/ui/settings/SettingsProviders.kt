@@ -1,11 +1,15 @@
 package com.lagradost.cloudstream3.ui.settings
 
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
 import androidx.core.content.edit
 import androidx.navigation.fragment.findNavController
 import androidx.navigation.NavOptions
 import androidx.preference.PreferenceManager
+import androidx.preference.EditTextPreference
+import com.lagradost.cloudstream3.CommonActivity.showToast
+import com.lagradost.cloudstream3.hs.providers.YanHH3DDomainResolver
 import com.lagradost.cloudstream3.*
 import com.lagradost.cloudstream3.ui.APIRepository
 import com.lagradost.cloudstream3.ui.BasePreferenceFragmentCompat
@@ -32,6 +36,43 @@ class SettingsProviders : BasePreferenceFragmentCompat() {
         hideKeyboard()
         setPreferencesFromResource(R.xml.settings_providers, rootKey)
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(requireContext())
+
+        (getPref(R.string.yanhh3d_manual_domain_key) as? EditTextPreference)?.let { preference ->
+            fun updateSummary() {
+                preference.summary = preference.text?.takeIf(String::isNotBlank)
+                    ?: getString(R.string.yanhh3d_manual_domain_summary_auto)
+            }
+
+            preference.setOnBindEditTextListener { editText ->
+                editText.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                editText.hint = YanHH3DDomainResolver.DEFAULT_DOMAIN
+                editText.setSelection(editText.text?.length ?: 0)
+            }
+            preference.setOnPreferenceChangeListener { _, newValue ->
+                val rawValue = (newValue as? String).orEmpty().trim()
+                if (rawValue.isBlank()) {
+                    settingsManager.edit {
+                        remove(getString(R.string.yanhh3d_manual_domain_key))
+                    }
+                    preference.text = ""
+                } else {
+                    val normalized = YanHH3DDomainResolver.normalizeUserDomain(rawValue)
+                    if (normalized == null) {
+                        showToast(R.string.yanhh3d_manual_domain_invalid)
+                        return@setOnPreferenceChangeListener false
+                    }
+                    settingsManager.edit {
+                        putString(getString(R.string.yanhh3d_manual_domain_key), normalized)
+                    }
+                    preference.text = normalized
+                }
+                YanHH3DDomainResolver.invalidate()
+                DataStoreHelper.currentHomePage = null
+                updateSummary()
+                false
+            }
+            updateSummary()
+        }
 
         getPref(R.string.display_sub_key)?.setOnPreferenceClickListener {
             activity?.getApiDubstatusSettings()?.let { current ->

@@ -28,6 +28,8 @@ insert into public.hs_provider_domains (provider_id, domains)
 values (
     'yanhh3d',
     array[
+        'https://yanhh3d.de',
+        'https://yanhh3d.pw',
         'https://yanhh3d.love',
         'https://yanhh3d.ac',
         'https://yanhh3d.me'

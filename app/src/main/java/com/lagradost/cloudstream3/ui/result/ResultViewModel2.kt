@@ -56,6 +56,7 @@ import com.lagradost.cloudstream3.amap
 import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.cloudstream3.isLiveStream
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
+import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviders
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsDialogs
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.metaproviders.SyncRedirector
@@ -2655,8 +2656,12 @@ class ResultViewModel2 : ViewModel() {
             preferDubStatus = dubStatus
             currentShowFillers = showFillers
 
+            // A history/deep-link click can arrive during cold start while plugin APIs
+            // are still being rebuilt. This call is idempotent and restores built-ins.
             // set api
-            val api = APIHolder.getApiFromNameNull(apiName) ?: APIHolder.getApiFromUrlNull(url)
+            val api = HsBuiltInProviders.resolve(apiName, url)
+                ?: APIHolder.getApiFromNameNull(apiName)
+                ?: APIHolder.getApiFromUrlNull(url)
             if (api == null) {
                 _page.postValue(
                     Resource.Failure(

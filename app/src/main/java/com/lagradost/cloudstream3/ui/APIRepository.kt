@@ -153,7 +153,11 @@ class APIRepository(val api: MainAPI) {
         delay(delta)
     }
 
-    suspend fun getMainPage(page: Int, nameIndex: Int? = null): Resource<List<HomePageResponse?>> {
+    suspend fun getMainPage(
+        page: Int,
+        nameIndex: Int? = null,
+        onFirstSection: ((HomePageResponse) -> Unit)? = null,
+    ): Resource<List<HomePageResponse?>> {
         return safeApiCall {
             withTimeout(getTimeout(api.getMainPageTimeoutMs)) {
                 api.lastHomepageRequest = unixTimeMS
@@ -180,12 +184,12 @@ class APIRepository(val api: MainAPI) {
                         }
                     } else {
                         with(CoroutineScope(coroutineContext)) {
-                            api.mainPage.map { data ->
+                            api.mainPage.mapIndexed { index, data ->
                                 async {
                                     api.getMainPage(
                                         page,
                                         MainPageRequest(data.name, data.data, data.horizontalImages)
-                                    )
+                                    )?.also { if (index == 0) onFirstSection?.invoke(it) }
                                 }
                             }.map { it.await() }
                         }

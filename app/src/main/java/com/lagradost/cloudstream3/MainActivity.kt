@@ -1,5 +1,6 @@
 package com.lagradost.cloudstream3
 
+import com.lagradost.cloudstream3.hs.bookmarks.HsBookmarkRepository
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -508,6 +509,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             R.id.navigation_home,
             R.id.navigation_yanhh3d,
             R.id.navigation_kkphim,
+            R.id.navigation_nguonc,
             R.id.navigation_search,
             R.id.navigation_library,
             R.id.navigation_downloads,
@@ -564,6 +566,13 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         binding?.apply {
             navRailView.isVisible = isNavVisible && isLandscape()
             navView.isVisible = isNavVisible && !isLandscape()
+            hsSourceNavContainer.isVisible = isNavVisible && isLayout(PHONE) && !isLandscape()
+            when (destination.id) {
+                R.id.navigation_yanhh3d -> hsSourceNavContainer.check(R.id.hs_source_yanhh3d)
+                R.id.navigation_kkphim -> hsSourceNavContainer.check(R.id.hs_source_kkphim)
+                R.id.navigation_nguonc -> hsSourceNavContainer.check(R.id.hs_source_nguonc)
+                else -> hsSourceNavContainer.clearChecked()
+            }
             navHostFragment.apply {
                 val marginPx = resources.getDimensionPixelSize(R.dimen.nav_rail_view_width)
                 layoutParams =
@@ -649,6 +658,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
         afterPluginsLoadedEvent += ::onAllPluginsLoaded
         setActivityInstance(this)
         HsHistoryRepository.mergeFromCloud()
+        HsBookmarkRepository.mergeFromCloud()
         try {
             if (isCastApiAvailable()) {
                 mSessionManager?.addSessionManagerListener(mSessionManagerListener)
@@ -661,6 +671,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     override fun onPause() {
         super.onPause()
         HsHistoryRepository.flushToCloud()
+        HsBookmarkRepository.flushToCloud()
 
         // Start any delayed updates
         if (ApkInstaller.delayedInstaller?.startInstallation() == true) {
@@ -679,6 +690,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
     override fun onStop() {
         super.onStop()
         HsHistoryRepository.flushToCloud()
+        HsBookmarkRepository.flushToCloud()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
@@ -779,6 +791,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
 
             // R.id.navigation_home -> R.id.home_preview_change_api
             R.id.navigation_yanhh3d,
+            R.id.navigation_nguonc,
             R.id.navigation_kkphim -> R.id.home_change_api
             R.id.navigation_search -> R.id.main_search
             R.id.navigation_library -> R.id.main_search
@@ -795,6 +808,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                     R.id.navigation_home,
                     R.id.navigation_yanhh3d,
                     R.id.navigation_kkphim,
+                    R.id.navigation_nguonc,
                     R.id.navigation_search,
                     R.id.navigation_library,
                     R.id.navigation_settings,
@@ -1675,6 +1689,24 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
             supportFragmentManager.findFragmentById(R.id.nav_host_fragment) as NavHostFragment
         val navController = navHostFragment.navController
 
+        binding?.apply {
+            hsSourceYanhh3d.setOnClickListener {
+                navRailView.menu.findItem(R.id.navigation_yanhh3d)?.let { item ->
+                    onNavDestinationSelected(item, navController)
+                }
+            }
+            hsSourceKkphim.setOnClickListener {
+                navRailView.menu.findItem(R.id.navigation_kkphim)?.let { item ->
+                    onNavDestinationSelected(item, navController)
+                }
+            }
+            hsSourceNguonc.setOnClickListener {
+                navRailView.menu.findItem(R.id.navigation_nguonc)?.let { item ->
+                    onNavDestinationSelected(item, navController)
+                }
+            }
+        }
+
         navController.addOnDestinationChangedListener { _: NavController, navDestination: NavDestination, bundle: Bundle? ->
             // Intercept search and add a query
             updateNavBar(navDestination)
@@ -1799,6 +1831,7 @@ class MainActivity : AppCompatActivity(), ColorPickerDialogListener, BiometricCa
                 R.id.navigation_home,
                 R.id.navigation_yanhh3d,
                 R.id.navigation_kkphim,
+                R.id.navigation_nguonc,
                 R.id.navigation_search,
                 R.id.navigation_library,
                 R.id.navigation_downloads,

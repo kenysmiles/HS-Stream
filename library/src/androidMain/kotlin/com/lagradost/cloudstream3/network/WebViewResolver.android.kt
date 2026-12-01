@@ -44,6 +44,13 @@ actual class WebViewResolver actual constructor(
 ) :
     Interceptor {
 
+    private var embeddedPlaybackEnabled = false
+
+    /** Keep player styles and allow playback in a WebView that has no touch input. */
+    fun enableEmbeddedPlayback(): WebViewResolver = apply {
+        embeddedPlaybackEnabled = true
+    }
+
     actual companion object {
         actual var webViewUserAgent: String? = null
         actual val DEFAULT_TIMEOUT = 60_000L
@@ -131,6 +138,9 @@ actual class WebViewResolver actual constructor(
                     // Bare minimum to bypass captcha
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    if (embeddedPlaybackEnabled) {
+                        settings.mediaPlaybackRequiresUserGesture = false
+                    }
 
                     webViewUserAgent = settings.userAgentString
                     // Don't set user agent, setting user agent will make cloudflare break.
@@ -196,7 +206,6 @@ actual class WebViewResolver actual constructor(
                             ".woff2",
                             ".woff",
                             ".ttf",
-                            ".css",
                             ".vtt",
                             ".srt",
                             ".ts",
@@ -212,7 +221,9 @@ actual class WebViewResolver actual constructor(
                          * */
                         return@runBlocking try {
                             when {
-                                blacklistedFiles.any { Url(webViewUrl).encodedPath.decodeURLPart().contains(it) } || webViewUrl.endsWith(
+                                blacklistedFiles.any { Url(webViewUrl).encodedPath.decodeURLPart().contains(it) } ||
+                                    (!embeddedPlaybackEnabled && Url(webViewUrl).encodedPath.decodeURLPart().contains(".css")) ||
+                                    webViewUrl.endsWith(
                                     "/favicon.ico"
                                 ) -> WebResourceResponse(
                                     "image/png",
@@ -251,7 +262,7 @@ actual class WebViewResolver actual constructor(
                         handler: SslErrorHandler?,
                         error: SslError?
                     ) {
-                        handler?.proceed() // Ignore ssl issues
+                        handler?.cancel()
                     }
                 }
                 webView?.loadUrl(url, headers.toMap())

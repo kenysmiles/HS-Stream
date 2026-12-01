@@ -15,7 +15,9 @@ import coil3.SingletonImageLoader
 import com.lagradost.api.setContext
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.hs.auth.HsAuthManager
+import com.lagradost.cloudstream3.hs.bookmarks.HsBookmarkRepository
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
+import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviders
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.mvvm.safe
 import com.lagradost.cloudstream3.mvvm.safeAsync
@@ -87,9 +89,13 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
         }
 
         AppDebug.isDebug = BuildConfig.DEBUG
+        // History and deep links can open a result page before MainActivity reaches
+        // CommonActivity.init(). Built-in providers must already exist at that point.
+        HsBuiltInProviders.register()
         HsAuthManager.init(this)
         HsHistoryRepository.init(this)
         HsSkipSettingsRepository.init(this)
+        HsBookmarkRepository.init(this)
     }
 
     override fun attachBaseContext(base: Context?) {

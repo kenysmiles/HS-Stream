@@ -336,6 +336,16 @@
             android:defaultValue="KKPHIM"
             app:argType="string" />
     </fragment>
+    <fragment
+        android:id="@+id/navigation_nguonc"
+        android:name="com.lagradost.cloudstream3.ui.home.HomeFragment"
+        android:label="@string/source_nguonc"
+        tools:layout="@layout/fragment_home">
+        <argument
+            android:name="hs_provider_name"
+            android:defaultValue="NGUONC"
+            app:argType="string" />
+    </fragment>
 
     <fragment
         android:id="@+id/navigation_search"

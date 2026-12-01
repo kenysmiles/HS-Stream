@@ -13,6 +13,10 @@
         android:icon="@drawable/ic_baseline_film_roll_24"
         android:title="@string/source_kkphim" />
     <item
+        android:id="@+id/navigation_nguonc"
+        android:icon="@drawable/ic_baseline_film_roll_24"
+        android:title="@string/source_nguonc" />
+    <item
         android:id="@+id/navigation_search"
         android:icon="@drawable/search_icon"
         android:title="@string/title_search" />

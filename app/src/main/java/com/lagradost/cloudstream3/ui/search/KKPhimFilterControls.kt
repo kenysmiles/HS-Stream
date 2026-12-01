@@ -11,6 +11,15 @@ import com.google.android.material.button.MaterialButton
 import com.lagradost.cloudstream3.hs.providers.KKPhimSearchFilter
 import java.util.Calendar
 
+internal fun resolveProviderIndexWithHeaders(
+    listPosition: Int,
+    headerCount: Int,
+    itemCount: Int,
+): Int? {
+    val index = listPosition - headerCount
+    return index.takeIf { it in 0 until itemCount }
+}
+
 internal class KKPhimFilterControls(
     context: Context,
     initial: KKPhimSearchFilter,
@@ -63,16 +72,16 @@ internal class KKPhimFilterControls(
 
     init {
         val toggle = MaterialButton(context).apply {
-            text = "Bộ lọc nâng cao KKPHIM ▾"
+            text = "Bộ lọc nâng cao (KKPHIM & NGUONC) ▾"
             isAllCaps = false
             setOnClickListener {
                 val opening = content.visibility != View.VISIBLE
                 content.visibility = if (opening) View.VISIBLE else View.GONE
-                text = if (opening) "Bộ lọc nâng cao KKPHIM ▴" else "Bộ lọc nâng cao KKPHIM ▾"
+                text = if (opening) "Bộ lọc nâng cao (KKPHIM & NGUONC) ▴" else "Bộ lọc nâng cao (KKPHIM & NGUONC) ▾"
             }
         }
         val reset = MaterialButton(context).apply {
-            text = "Đặt lại bộ lọc KKPHIM"
+            text = "Đặt lại bộ lọc"
             isAllCaps = false
             setOnClickListener {
                 category.setSelection(0)

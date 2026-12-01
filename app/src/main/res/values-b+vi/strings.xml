@@ -750,4 +750,8 @@
     <string name="player_is_live">Trực tiếp</string>
     <string name="video_singular">Video</string>
     <string name="skip_type_preview">Xem trước</string>
+    <string name="yanhh3d_manual_domain_title">Tên miền YANHH3D</string>
+    <string name="yanhh3d_manual_domain_dialog_title">Nhập tên miền YANHH3D hiện tại</string>
+    <string name="yanhh3d_manual_domain_summary_auto">Tự động kiểm tra chuyển hướng và tên miền dự phòng</string>
+    <string name="yanhh3d_manual_domain_invalid">Vui lòng nhập tên miền HTTPS hợp lệ của YANHH3D</string>
 </resources>

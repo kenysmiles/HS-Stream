@@ -314,8 +314,9 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                     val cancelBtt = dialog.findViewById<MaterialButton>(R.id.cancel_btt)
                     val applyBtt = dialog.findViewById<MaterialButton>(R.id.apply_btt)
 
+                    var isCancelled = false
                     val listView = dialog.findViewById<ListView>(R.id.listview1)
-                    val kkPhimControls = if (validAPIs.any { it.name == "KKPHIM" }) {
+                    val kkPhimControls = if (validAPIs.any { it.name == "KKPHIM" || it.name == "NGUONC" }) {
                         KKPhimFilterControls(ctx, previousKKPhimFilters).also { controls ->
                             listView?.addHeaderView(controls.root, null, false)
                         }
@@ -325,15 +326,16 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                     listView?.choiceMode = AbsListView.CHOICE_MODE_MULTIPLE
 
                     listView?.setOnItemClickListener { _, _, i, _ ->
-                        if (currentValidApis.isNotEmpty()) {
-                            val api = currentValidApis[i].name
-                            if (currentSelectedApis.contains(api)) {
-                                listView.setItemChecked(i, false)
-                                currentSelectedApis -= api
-                            } else {
-                                listView.setItemChecked(i, true)
-                                currentSelectedApis += api
-                            }
+                        val headerCount = listView.headerViewsCount
+                        val itemIndex = resolveProviderIndexWithHeaders(i, headerCount, currentValidApis.size)
+                            ?: return@setOnItemClickListener
+                        val api = currentValidApis[itemIndex].name
+                        if (currentSelectedApis.contains(api)) {
+                            listView.setItemChecked(i, false)
+                            currentSelectedApis -= api
+                        } else {
+                            listView.setItemChecked(i, true)
+                            currentSelectedApis += api
                         }
                     }
 
@@ -354,13 +356,14 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                                 )?.plus(" ") ?: ""
                             }${it.name}" else it.name
                         }
-                        for ((index, api) in currentValidApis.map { it.name }.withIndex()) {
-                            listView?.setItemChecked(index, currentSelectedApis.contains(api))
-                        }
-
-                        //arrayAdapter.notifyDataSetChanged()
                         arrayAdapter.addAll(names)
                         arrayAdapter.notifyDataSetChanged()
+
+                        val headerCount = listView?.headerViewsCount ?: 0
+                        listView?.clearChoices()
+                        for ((index, api) in currentValidApis.map { it.name }.withIndex()) {
+                            listView?.setItemChecked(index + headerCount, currentSelectedApis.contains(api))
+                        }
                     }
 
                     bindChips(
@@ -382,12 +385,8 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                         }
                     }
 
-
                     cancelBtt?.setOnClickListener {
-                        dialog.dismissSafe()
-                    }
-
-                    cancelBtt?.setOnClickListener {
+                        isCancelled = true
                         dialog.dismissSafe()
                     }
 
@@ -399,6 +398,16 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
                     }
 
                     dialog.setOnDismissListener {
+                        if (isCancelled) {
+                            DataStoreHelper.searchPreferenceTags = previousSelectedSearchTypes.toList()
+                            selectedSearchTypes.clear()
+                            selectedSearchTypes.addAll(previousSelectedSearchTypes)
+                            updateChips(
+                                binding.tvtypesChipsScroll.tvtypesChips,
+                                selectedSearchTypes
+                            )
+                            return@setOnDismissListener
+                        }
                         kkPhimControls?.value()?.let { KKPhimSearchFilters.current = it }
                         DataStoreHelper.searchPreferenceProviders = currentSelectedApis.toList()
                         selectedApis = currentSelectedApis

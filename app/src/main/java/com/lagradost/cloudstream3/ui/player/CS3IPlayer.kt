@@ -1091,7 +1091,8 @@ class CS3IPlayer : IPlayer {
          **/
         maxVideoHeight: Int? = null,
         /** External audio tracks to merge with the video */
-        audioSources: List<MediaSource> = emptyList()
+        audioSources: List<MediaSource> = emptyList(),
+        bypassCache: Boolean = false,
     ): ExoPlayer {
         val exoPlayerBuilder =
             ExoPlayer.Builder(context)
@@ -1271,18 +1272,19 @@ class CS3IPlayer : IPlayer {
         val extractorFactor = UpdatedDefaultExtractorsFactory()
             .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
 
-        // Create an online connection with cache for all online sources
-        val dataSourceFactory = if (onlineSource == null) {
-            null
-        } else {
-            if (simpleCache == null)
-                simpleCache = getCache(context, simpleCacheSize)
+        // Bypass ExoPlayer disk range-caching when an HTTP interceptor transforms responses.
+        val dataSourceFactory = when {
+            onlineSource == null -> null
+            bypassCache -> onlineSource
+            else -> {
+                if (simpleCache == null)
+                    simpleCache = getCache(context, simpleCacheSize)
 
-            val cacheFactory = CacheDataSource.Factory().apply {
-                simpleCache?.let { setCache(it) }
-                setUpstreamDataSourceFactory(onlineSource)
+                CacheDataSource.Factory().apply {
+                    simpleCache?.let { setCache(it) }
+                    setUpstreamDataSourceFactory(onlineSource)
+                }
             }
-            cacheFactory
         }
 
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
@@ -1399,6 +1401,7 @@ class CS3IPlayer : IPlayer {
         subSources: List<SingleSampleMediaSource>,
         audioSources: List<MediaSource> = emptyList(),
         onlineSource: HttpDataSource.Factory? = null,
+        bypassCache: Boolean = false,
     ) {
         Log.i(TAG, "loadExo")
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
@@ -1434,6 +1437,7 @@ class CS3IPlayer : IPlayer {
                 maxVideoHeight = maxVideoHeight,
                 audioSources = audioSources,
                 onlineSource = onlineSource,
+                bypassCache = bypassCache,
             )
             if (previousPlayer !== preparedPlayer) {
                 exoPlayer = preparedPlayer
@@ -1449,7 +1453,9 @@ class CS3IPlayer : IPlayer {
             // entry (~first fragment, 3 s). On STATE_READY, re-seek to the actual saved position.
             // This may only be reproducible on large and fairly long fragmented MP4 files with
             // multiple sidx boxes.
-            if (onlineSource == null && playbackPosition > (exoPlayer?.duration ?: 0L)) {
+            if (onlineSource == null && playbackPosition > 0L &&
+                playbackPosition > (exoPlayer?.duration ?: 0L)
+            ) {
                 exoPlayer?.addListener(object : Player.Listener {
                     private var seekApplied = false
                     override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1620,6 +1626,22 @@ class CS3IPlayer : IPlayer {
                     }
                 }
 
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    if (!playWhenReady) event(HistoryCheckpointEvent())
+                }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                        reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+                    ) {
+                        event(HistoryCheckpointEvent(isSeek = true))
+                    }
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     super.onPlaybackStateChanged(playbackState)
                     when (playbackState) {
@@ -1628,6 +1650,7 @@ class CS3IPlayer : IPlayer {
                         }
 
                         Player.STATE_ENDED -> {
+                            event(HistoryCheckpointEvent())
                             // Only play next episode if autoplay is on (default)
                             if (PreferenceManager.getDefaultSharedPreferences(context)
                                     ?.getBoolean(
@@ -1999,7 +2022,8 @@ class CS3IPlayer : IPlayer {
                 mediaSlices = mediaItems,
                 subSources = subSources,
                 audioSources = audioSources,
-                onlineSource = onlineSourceFactory
+                onlineSource = onlineSourceFactory,
+                bypassCache = interceptor != null && link.type == ExtractorLinkType.M3U8,
             )
         } catch (t: Throwable) {
             Log.e(TAG, "loadOnlinePlayer error", t)

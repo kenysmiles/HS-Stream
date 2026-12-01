@@ -59,6 +59,12 @@ data class PositionEvent(
     val seekMs : Long get() = toMs - fromMs
 }
 
+/** Save the actual playback position, not the requested target of a UI seek. */
+data class HistoryCheckpointEvent(
+    val isSeek: Boolean = false,
+    override val source: PlayerEventSource = PlayerEventSource.Player,
+) : PlayerEvent()
+
 /** player error when rendering or misc, used to display toast or log */
 data class ErrorEvent(
     val error: Throwable,

@@ -30,3 +30,17 @@ data class HsWatchHistory(
     val isCompleted: Boolean,
     val dirty: Boolean,
 )
+
+/** Durable outbox entry. A delete stays here until the account backend confirms it. */
+@Entity(
+    tableName = "hs_history_deletions",
+    primaryKeys = ["ownerId", "operationKey"],
+)
+data class HsHistoryDeletion(
+    val ownerId: String,
+    val operationKey: String,
+    val stableKey: String?,
+    val parentId: Int?,
+    val clearAll: Boolean,
+    val deletedAt: Long,
+)

@@ -10,6 +10,14 @@
         android:icon="@drawable/ic_baseline_play_arrow_24"
         android:key="@string/prefer_media_type_key"
         android:title="@string/preferred_media_settings" />
+
+    <EditTextPreference
+        android:dialogTitle="@string/yanhh3d_manual_domain_dialog_title"
+        android:icon="@drawable/ic_baseline_language_24"
+        android:key="@string/yanhh3d_manual_domain_key"
+        android:singleLine="true"
+        android:title="@string/yanhh3d_manual_domain_title" />
+
     <Preference
         android:icon="@drawable/ic_outline_voice_over_off_24"
         android:key="@string/display_sub_key"

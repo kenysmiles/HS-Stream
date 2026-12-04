@@ -126,7 +126,14 @@ internal object YanHH3DHtmlParser {
     }
 
     fun parsePlayerSources(html: String, wrapperUrl: String? = null): List<String> {
-        val document = Jsoup.parse(html)
+        val document = if (wrapperUrl.isNullOrBlank()) {
+            Jsoup.parse(html)
+        } else {
+            Jsoup.parse(html, wrapperUrl)
+        }
+        val dataStreamSources = document.select("[data-stream]").mapNotNull { element ->
+            element.absolute("data-stream").takeIf(String::isNotBlank)
+        }
         val obfuscatedSources = document.select("[data-obf]").mapNotNull { element ->
             val payload = element.attr("data-obf").trim()
             if (payload.isBlank()) return@mapNotNull null
@@ -140,6 +147,7 @@ internal object YanHH3DHtmlParser {
 
         val script = document.select("script").joinToString("\n") { it.data() }
         val javascriptSources = listOf(
+            Regex("""\bstreamURL\s*=\s*[\"']([^\"']+)[\"']"""),
             Regex("""\bcccc\s*=\s*[\"']([^\"']+)[\"']"""),
             Regex("""[\"']file[\"']\s*:\s*[\"']([^\"']+)[\"']"""),
             Regex("""\bfile\s*:\s*[\"']([^\"']+)[\"']"""),
@@ -160,7 +168,7 @@ internal object YanHH3DHtmlParser {
                 }
             }.toList()
 
-        return (obfuscatedSources + javascriptSources + templateSources)
+        return (dataStreamSources + obfuscatedSources + javascriptSources + templateSources)
             .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
     }

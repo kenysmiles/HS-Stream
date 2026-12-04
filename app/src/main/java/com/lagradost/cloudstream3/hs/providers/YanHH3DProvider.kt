@@ -693,7 +693,8 @@ class YanHH3DProvider : MainAPI() {
             return when {
                 path.endsWith(".m3u8") ||
                     path.contains(".m3u8/") ||
-                    path.endsWith("/stream-plain") -> ExtractorLinkType.M3U8
+                    path.endsWith("/stream-plain") ||
+                    path.endsWith("/stream") -> ExtractorLinkType.M3U8
                 path.endsWith(".mpd") -> ExtractorLinkType.DASH
                 path.endsWith(".mp4") || path.endsWith(".mkv") || path.endsWith(".webm") -> ExtractorLinkType.VIDEO
                 else -> null

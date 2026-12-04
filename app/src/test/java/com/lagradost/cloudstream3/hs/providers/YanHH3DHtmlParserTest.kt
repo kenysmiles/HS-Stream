@@ -265,6 +265,31 @@ class YanHH3DHtmlParserTest {
     }
 
     @Test
+    fun `extracts absolute and relative data-stream player sources and classifies stream endpoint`() {
+        val absoluteHtml = """
+            <div id="player" data-stream="https://scontent-sin2-9-xx.streamrpt2.site/o2/v/t2/f2/m366/9a5e6556.m3u8/stream" data-hash="cf437e909f6be9c6729b17155d14a91d"></div>
+        """.trimIndent()
+        val relativeHtml = """
+            <div id="player" data-stream="/o2/v/t2/f2/m366/9a5e6556/stream" data-hash="cf437e909f6be9c6729b17155d14a91d"></div>
+        """.trimIndent()
+        val wrapperUrl = "https://scontent-sin2-9-xx.streamrpt2.site/o2/v/t2/f2/m366/9a5e6556.m3u8"
+
+        val absoluteSources = YanHH3DHtmlParser.parsePlayerSources(absoluteHtml, wrapperUrl)
+        val relativeSources = YanHH3DHtmlParser.parsePlayerSources(relativeHtml, wrapperUrl)
+
+        assertEquals(
+            listOf("https://scontent-sin2-9-xx.streamrpt2.site/o2/v/t2/f2/m366/9a5e6556.m3u8/stream"),
+            absoluteSources,
+        )
+        assertEquals(
+            listOf("https://scontent-sin2-9-xx.streamrpt2.site/o2/v/t2/f2/m366/9a5e6556/stream"),
+            relativeSources,
+        )
+        assertEquals(ExtractorLinkType.M3U8, YanHH3DProvider.inferLinkType(absoluteSources.single()))
+        assertEquals(ExtractorLinkType.M3U8, YanHH3DProvider.inferLinkType(relativeSources.single()))
+    }
+
+    @Test
     fun `leaves progressive video mp4 responses untouched even when containing ts sync bytes`() {
         val mp4Payload = ByteArray(188 * 5) { 0x11 }
         for (packet in 1 until 5) {

@@ -2,6 +2,10 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.5
+
+- khôi phục đầy đủ các nguồn chất lượng cao YANHH3D (`4K`, `4K-`, `1080`, `1080-`) sau khi player `streamrpt2.site` chuyển sang nhúng link qua thuộc tính `data-stream` và endpoint `/stream`.
+
 ## 2.0.4
 
 - gỡ quảng cáo đầu video và hộp thoại thông báo trên NGUONC (`HsEmbedPlayback`, `HsEmbedPlayerController`), cắt quảng cáo chèn giữa video trên KKPHIM (`KKPhimHlsSanitizer`), và tự động chuyển đổi tên miền dự phòng KKPHIM/NGUONC (`HsApiDomainResolver`);

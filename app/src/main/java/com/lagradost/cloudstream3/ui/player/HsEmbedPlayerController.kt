@@ -17,6 +17,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -26,6 +27,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -64,10 +70,37 @@ class HsEmbedPlayerController(
         fun onSkipOp()
         fun onConfigureSkipSettings(): Boolean
         fun onCustomAdSkip(): Boolean
+        fun onOpenAiDubSettings()
+        fun onEmbedHlsDetected(m3u8Url: String, headers: Map<String, String>)
     }
 
     var isActive: Boolean = false
         private set
+
+    @Volatile
+    var detectedM3u8Url: String = ""
+        private set
+
+    @Volatile
+    var detectedM3u8Headers: Map<String, String> = emptyMap()
+        private set
+
+    private val pendingWebFetches = ConcurrentHashMap<String, CompletableDeferred<ByteArray?>>()
+
+    private inner class HsAiWebBridge {
+        @JavascriptInterface
+        fun onFetchResult(requestId: String, ok: Boolean, base64Data: String) {
+            val deferred = pendingWebFetches.remove(requestId) ?: return
+            if (!ok || base64Data.isBlank()) {
+                deferred.complete(null)
+                return
+            }
+            val bytes = runCatching {
+                android.util.Base64.decode(base64Data, android.util.Base64.DEFAULT)
+            }.getOrNull()
+            deferred.complete(bytes)
+        }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
@@ -84,6 +117,7 @@ class HsEmbedPlayerController(
     private var skipSettingsButton: TextView? = null
     private var serverButton: TextView? = null
     private var episodesButton: TextView? = null
+    private var aiDubButton: TextView? = null
     private var prevButton: TextView? = null
     private var nextButton: TextView? = null
     private var reloadButton: TextView? = null
@@ -135,6 +169,8 @@ class HsEmbedPlayerController(
         appliedInitialSeek = false
         endedDispatched = false
         hasDetectedVideo = false
+        detectedM3u8Url = ""
+        detectedM3u8Headers = emptyMap()
         skipActionVisible = false
         floatingIntroSkipVisible = false
         lastPositionMs = null
@@ -205,6 +241,122 @@ class HsEmbedPlayerController(
     fun getPosition(): Long? = lastPositionMs?.takeIf { isActive }
 
     fun getDuration(): Long? = lastDurationMs?.takeIf { isActive && it > 0L }
+
+    fun isVideoPlaying(): Boolean = isActive && hasDetectedVideo && !lastIsPaused
+
+    fun setPausedForAiBuffering(paused: Boolean) {
+        if (!isActive) return
+        evaluateOnVideo(
+            """
+            (function(){
+                var jw = document.querySelector('.jwplayer');
+                if (jw && jw.classList.contains('jw-flag-ads')) return;
+                if (typeof window.jwplayer === 'function') {
+                    try {
+                        var p = window.jwplayer();
+                        if (p && typeof p.getState === 'function') {
+                            if (${if (paused) "true" else "false"}) p.pause(true); else p.play(true);
+                            return;
+                        }
+                    } catch (_) {}
+                }
+                var v = (jw && jw.querySelector('.jw-media video')) || document.querySelector('video');
+                if (v) {
+                    if (${if (paused) "true" else "false"}) { v.pause(); } else { try { v.play(); } catch (_) {} }
+                }
+            })();
+            """.trimIndent(),
+        )
+    }
+
+    fun setAiVocalDucking(speechActive: Boolean, keepBgmSfx: Boolean, originalVolFraction: Float) {
+        if (!isActive) return
+        val vol = if (speechActive) originalVolFraction.coerceIn(0f, 1f) else 1.0f
+        evaluateOnVideo(
+            """
+            (function(){
+                var jw = document.querySelector('.jwplayer');
+                if (jw && jw.classList.contains('jw-flag-ads')) return;
+                var v = (jw && jw.querySelector('.jw-media video')) || document.querySelector('video');
+                if (!v) return;
+                try {
+                    if (${if (keepBgmSfx && speechActive) "true" else "false"} && window.AudioContext && !v.__hsDuckInit) {
+                        v.__hsDuckInit = true;
+                        var AC = window.AudioContext || window.webkitAudioContext;
+                        var ctx = new AC();
+                        var src = ctx.createMediaElementSource(v);
+                        var notch = ctx.createBiquadFilter();
+                        notch.type = 'peaking';
+                        notch.frequency.value = 1100;
+                        notch.Q.value = 0.7;
+                        notch.gain.value = 0;
+                        src.connect(notch);
+                        notch.connect(ctx.destination);
+                        v.__hsDuckCtx = ctx;
+                        v.__hsDuckNotch = notch;
+                    }
+                    if (v.__hsDuckNotch && v.__hsDuckCtx) {
+                        if (v.__hsDuckCtx.state === 'suspended') v.__hsDuckCtx.resume().catch(function(){});
+                        v.__hsDuckNotch.gain.value = ${if (speechActive && keepBgmSfx) "-16.0" else "0.0"};
+                    }
+                } catch (_) {}
+                try {
+                    v.volume = ${if (keepBgmSfx) maxOf(vol, 0.45f) else vol};
+                } catch (_) {}
+            })();
+            """.trimIndent(),
+        )
+    }
+
+    fun updateAiDubActiveState(dubActive: Boolean) {
+        aiDubButton?.text = if (dubActive) "🎙️ AI: BẬT" else "🎙️ AI Lồng tiếng"
+    }
+
+    suspend fun fetchTextInWebView(url: String): String? =
+        fetchBytesInWebView(url)?.toString(Charsets.UTF_8)
+
+    suspend fun fetchBytesInWebView(url: String): ByteArray? {
+        if (!isActive || webView == null) return null
+        val reqId = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<ByteArray?>()
+        pendingWebFetches[reqId] = deferred
+        val escapedUrl = JSONObject.quote(url)
+        val escapedId = JSONObject.quote(reqId)
+        val js = """
+            (function(){
+                if (!window.HsAiBridge || typeof window.HsAiBridge.onFetchResult !== 'function') return;
+                fetch($escapedUrl, { credentials: 'include' }).then(function(r){
+                    if (!r.ok) { window.HsAiBridge.onFetchResult($escapedId, false, ''); return null; }
+                    return r.arrayBuffer();
+                }).then(function(buf){
+                    if (!buf) return;
+                    var bytes = new Uint8Array(buf);
+                    var bin = '';
+                    for (var i = 0; i < bytes.length; i += 0x8000) {
+                        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+                    }
+                    window.HsAiBridge.onFetchResult($escapedId, true, btoa(bin));
+                }).catch(function(){
+                    try { window.HsAiBridge.onFetchResult($escapedId, false, ''); } catch (_) {}
+                });
+            })();
+        """.trimIndent()
+        mainHandler.post {
+            val wv = webView
+            if (wv == null || !isActive) {
+                pendingWebFetches.remove(reqId)?.complete(null)
+            } else {
+                runCatching { wv.evaluateJavascript(js, null) }.onFailure {
+                    pendingWebFetches.remove(reqId)?.complete(null)
+                }
+            }
+        }
+        return try {
+            withTimeoutOrNull(18_000L) { deferred.await() }
+        } finally {
+            pendingWebFetches.remove(reqId)
+        }
+    }
 
     fun seekTo(positionMs: Long) {
         if (!isActive) return
@@ -390,6 +542,10 @@ class HsEmbedPlayerController(
         lastPositionMs = null
         lastDurationMs = null
         hasDetectedVideo = false
+        detectedM3u8Url = ""
+        detectedM3u8Headers = emptyMap()
+        pendingWebFetches.values.forEach { it.complete(null) }
+        pendingWebFetches.clear()
         skipActionVisible = false
         floatingIntroSkipVisible = false
         floatingSkipButton?.isVisible = false
@@ -453,6 +609,7 @@ class HsEmbedPlayerController(
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = false
             }
+            addJavascriptInterface(HsAiWebBridge(), "HsAiBridge")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
@@ -472,6 +629,23 @@ class HsEmbedPlayerController(
                     val req = request ?: return null
                     if (req.isForMainFrame) return null
                     val targetUrl = req.url?.toString().orEmpty()
+                    val cleanLower = targetUrl.substringBefore('?').lowercase()
+                    if ((cleanLower.endsWith(".m3u8") || targetUrl.contains(".m3u8")) &&
+                        !targetUrl.contains("doubleclick.net", true) &&
+                        !targetUrl.contains("googlesyndication.com", true) &&
+                        !targetUrl.contains("imasdk.googleapis.com", true)
+                    ) {
+                        val capturedHeaders = HashMap(req.requestHeaders ?: emptyMap())
+                        if (detectedM3u8Url != targetUrl) {
+                            detectedM3u8Url = targetUrl
+                            detectedM3u8Headers = capturedHeaders
+                            mainHandler.post {
+                                if (isActive) {
+                                    callbacks.onEmbedHlsDetected(targetUrl, capturedHeaders)
+                                }
+                            }
+                        }
+                    }
                     return if (HsEmbedPlayback.shouldBlockSubresourceRequest(currentEmbedUrl, targetUrl)) {
                         WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                     } else {
@@ -674,6 +848,12 @@ class HsEmbedPlayerController(
                     callbacks.onSelectEpisode()
                 }
             }
+            val aiBtn = createPillButton(ctx, "🎙️ AI Lồng tiếng").apply {
+                setOnClickListener {
+                    scheduleTopBarAutoHide()
+                    callbacks.onOpenAiDubSettings()
+                }
+            }
             val prvBtn = createPillButton(ctx, "◀ Tập trước").apply {
                 setOnClickListener { callbacks.onPrevEpisode() }
             }
@@ -692,7 +872,7 @@ class HsEmbedPlayerController(
                 }
             }
 
-            listOf(skipBtn, skipCfgBtn, srvBtn, epsBtn, prvBtn, nxtBtn, rldBtn, clsBtn).forEach { btn ->
+            listOf(skipBtn, skipCfgBtn, srvBtn, aiBtn, epsBtn, prvBtn, nxtBtn, rldBtn, clsBtn).forEach { btn ->
                 actionsRow.addView(
                     btn,
                     LinearLayout.LayoutParams(
@@ -719,6 +899,7 @@ class HsEmbedPlayerController(
             skipActionButton = skipBtn
             skipSettingsButton = skipCfgBtn
             serverButton = srvBtn
+            aiDubButton = aiBtn
             episodesButton = epsBtn
             prevButton = prvBtn
             nextButton = nxtBtn

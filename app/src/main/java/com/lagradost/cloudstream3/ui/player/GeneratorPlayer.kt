@@ -72,6 +72,9 @@ import com.lagradost.cloudstream3.isAnimeOp
 import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.cloudstream3.isLiveStream
 import com.lagradost.cloudstream3.isMovieType
+import com.lagradost.cloudstream3.hs.aidub.HsAiDubDialog
+import com.lagradost.cloudstream3.hs.aidub.HsAiNarrationController
+import com.lagradost.cloudstream3.hs.aidub.HsAiSourceMode
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviderIdentity
 import com.lagradost.cloudstream3.hs.providers.HsEmbedPlayback
@@ -144,6 +147,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.io.Serializable
 import java.util.Calendar
 import java.util.UUID
@@ -220,6 +224,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     }
     private var hsPendingPlaybackPosition: Long? = null
     private var hsEmbedController: HsEmbedPlayerController? = null
+    private var hsAiController: HsAiNarrationController? = null
     private val nextMeta: Any? get() = viewModel.state.generatorState?.nextMeta
 
     private var isPlayerActive: AtomicBoolean = AtomicBoolean(false)
@@ -276,6 +281,8 @@ class GeneratorPlayer : FullScreenPlayer() {
         super.playerStatusChanged()
         if (player.getIsPlaying()) {
             viewModel.forceClearCache = false
+        } else {
+            hsAiController?.onHostPaused()
         }
     }
 
@@ -590,6 +597,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 title = buildEmbedPlayerTitle(extractorLink),
                 startPositionMs = startPosition,
             )
+            ensureHsAiController()?.onMediaLoaded(episode, extractorLink.url)
             return
         }
 
@@ -614,6 +622,7 @@ class GeneratorPlayer : FullScreenPlayer() {
                 preview = true
             )
             hsHistoryEpisode = episode
+            ensureHsAiController()?.onMediaLoaded(episode, url?.url ?: uri?.uri?.toString().orEmpty())
         }
 
         if (!sameEpisode) {
@@ -1011,6 +1020,31 @@ class GeneratorPlayer : FullScreenPlayer() {
                 )
 
                 addAndSelectSubtitles(subtitleData)
+            }
+        }
+
+    private val aiSubFilePicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            safe {
+                if (uri == null) return@safe
+                val ctx = context ?: CloudStreamApp.context ?: return@safe
+                runCatching {
+                    ctx.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
+                val fileName = SafeFile.fromUri(ctx, uri)?.name() ?: uri.lastPathSegment ?: "subtitle.srt"
+                val ctrl = ensureHsAiController() ?: return@safe
+                val updated = ctrl.movieSettings.copy(
+                    sourceMode = HsAiSourceMode.FILE,
+                    customFileUri = uri.toString(),
+                    customFileName = fileName,
+                    dubEnabled = true,
+                    subVisible = true,
+                )
+                ctrl.updateSettings(updated, restartSession = true, forceRefresh = true)
+                showToast("Đã nạp phụ đề AI: $fileName", Toast.LENGTH_SHORT)
             }
         }
 
@@ -1736,6 +1770,7 @@ class GeneratorPlayer : FullScreenPlayer() {
 
     override fun onPause() {
         persistHsHistoryNow()
+        hsAiController?.onHostPaused()
         hsEmbedController?.onPause()
         super.onPause()
     }
@@ -1758,12 +1793,16 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun onDestroyView() {
         hsHistoryHandler.removeCallbacks(hsHistorySampler)
         clearHsHistoryPlayback()
+        hsAiController?.destroy()
+        hsAiController = null
         hsEmbedController?.destroy()
         hsEmbedController = null
         super.onDestroyView()
     }
 
     override fun onDestroy() {
+        hsAiController?.destroy()
+        hsAiController = null
         hsEmbedController?.destroy()
         hsEmbedController = null
         ResultFragment.updateUI()
@@ -2444,6 +2483,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         if (BuildConfig.Q10_LITE) {
             persistHsHistoryNow()
             clearHsHistoryPlayback()
+            hsAiController?.stopSession(clearStatus = true)
             hsEmbedController?.stop()
             binding?.playerView?.isVisible = true
             // Keep the decoder, audio sink and Surface alive on the 1 GB Q10. The next
@@ -2465,6 +2505,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     fun releasePlayer() {
         persistHsHistoryNow()
         clearHsHistoryPlayback()
+        hsAiController?.stopSession(clearStatus = true)
         hsEmbedController?.stop()
         binding?.playerView?.isVisible = true
         player.release()
@@ -2480,6 +2521,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         playerHostView?.exitFullscreen()
         persistHsHistoryNow()
         clearHsHistoryPlayback()
+        hsAiController?.stopSession(clearStatus = true)
         hsEmbedController?.stop()
         player.release()
         activity?.popCurrentPage()
@@ -2668,8 +2710,155 @@ class GeneratorPlayer : FullScreenPlayer() {
                 override fun onConfigureSkipSettings(): Boolean = showCustomSkipSettings()
 
                 override fun onCustomAdSkip(): Boolean = onHiddenDpadDown()
+
+                override fun onOpenAiDubSettings() = showAiDubDialogue()
+
+                override fun onEmbedHlsDetected(m3u8Url: String, headers: Map<String, String>) {
+                    hsAiController?.onStreamUrlDiscoveredInWebView()
+                }
             },
         ).also { hsEmbedController = it }
+    }
+
+    private fun ensureHsAiController(): HsAiNarrationController? {
+        hsAiController?.let { return it }
+        val ctx = context ?: return null
+        val overlay = binding?.hsAiOverlayContainer
+        return HsAiNarrationController(
+            context = ctx,
+            overlayView = overlay,
+            host = object : HsAiNarrationController.HostBridge {
+                override fun currentPositionMs(): Long? = currentPlaybackPosition()
+
+                override fun durationMs(): Long? = currentPlaybackDuration()
+
+                override fun isPlaying(): Boolean = if (hsEmbedController?.isActive == true) {
+                    hsEmbedController?.isVideoPlaying() == true
+                } else {
+                    player.getIsPlaying()
+                }
+
+                override fun playbackSpeed(): Float = if (hsEmbedController?.isActive == true) {
+                    1.0f
+                } else {
+                    player.getPlaybackSpeed()
+                }
+
+                override fun setPausedForBuffering(paused: Boolean) {
+                    if (hsEmbedController?.isActive == true) {
+                        hsEmbedController?.setPausedForAiBuffering(paused)
+                    } else {
+                        player.handleEvent(
+                            if (paused) CSPlayerEvent.Pause else CSPlayerEvent.Play,
+                            PlayerEventSource.Player,
+                        )
+                    }
+                }
+
+                override fun setVocalDucking(
+                    speechActive: Boolean,
+                    keepBgmSfx: Boolean,
+                    originalVolumeFraction: Float,
+                ) {
+                    if (hsEmbedController?.isActive == true) {
+                        hsEmbedController?.setAiVocalDucking(speechActive, keepBgmSfx, originalVolumeFraction)
+                    } else {
+                        (player as? CS3IPlayer)?.setAiVocalDucking(
+                            speechActive,
+                            keepBgmSfx,
+                            originalVolumeFraction,
+                        )
+                    }
+                }
+
+                override fun currentStreamUrl(): String {
+                    val embed = hsEmbedController
+                    if (embed?.isActive == true) {
+                        return embed.detectedM3u8Url
+                    }
+                    return currentSelectedLink?.first?.url
+                        ?: currentSelectedLink?.second?.uri?.toString().orEmpty()
+                }
+
+                override fun currentStreamHeaders(): Map<String, String> {
+                    val embed = hsEmbedController
+                    if (embed?.isActive == true) {
+                        return embed.detectedM3u8Headers
+                    }
+                    return currentSelectedLink?.first?.headers ?: emptyMap()
+                }
+
+                override fun currentReferer(): String {
+                    val epReferer = runCatching {
+                        JSONObject((currentMeta as? ResultEpisode)?.data.orEmpty()).optString("referer")
+                    }.getOrNull().orEmpty()
+                    return currentSelectedLink?.first?.referer?.takeIf { it.isNotBlank() }
+                        ?: epReferer
+                }
+
+                override fun currentEpisode(): ResultEpisode? = currentMeta as? ResultEpisode
+
+                override fun currentLoadResponse(): LoadResponse? = viewModel.state.generatorState?.response
+
+                override fun availableSubtitles(): List<SubtitleData> = viewModel.state.subtitles.toList()
+
+                override fun isWebViewMode(): Boolean = hsEmbedController?.isActive == true
+
+                override suspend fun webViewFetchText(url: String): String? =
+                    hsEmbedController?.fetchTextInWebView(url)
+
+                override suspend fun webViewFetchBytes(url: String): ByteArray? =
+                    hsEmbedController?.fetchBytesInWebView(url)
+
+                override fun onActiveStateChanged(isActive: Boolean) {
+                    playerBinding?.playerAiDubBtt?.text = if (isActive) {
+                        "AI: BẬT"
+                    } else {
+                        context?.getString(R.string.hs_ai_dub_button) ?: "Thuyết minh AI"
+                    }
+                    val hideNativeSubs = isActive && (hsAiController?.movieSettings?.subVisible == true)
+                    playerHostView?.subView?.isVisible = !hideNativeSubs
+                    playerHostView?.subtitleHolder?.isVisible = !hideNativeSubs
+                    hsEmbedController?.updateAiDubActiveState(isActive)
+                }
+            },
+        ).also { hsAiController = it }
+    }
+
+    override fun showAiDubDialogue() {
+        val ctx = context ?: return
+        val ctrl = ensureHsAiController() ?: return
+        val wasPlaying = if (hsEmbedController?.isActive == true) {
+            hsEmbedController?.isVideoPlaying() == true
+        } else {
+            player.getIsPlaying()
+        }
+        if (wasPlaying) {
+            if (hsEmbedController?.isActive == true) {
+                hsEmbedController?.setPausedForAiBuffering(true)
+            } else {
+                player.handleEvent(CSPlayerEvent.Pause, PlayerEventSource.UI)
+            }
+        }
+        selectAiDubDialog = HsAiDubDialog.show(
+            context = ctx,
+            controller = ctrl,
+            availableSubtitles = viewModel.state.subtitles.toList(),
+            onPickSubtitleFile = {
+                safe { aiSubFilePicker.launch(arrayOf("*/*")) }
+            },
+            onDismissed = {
+                selectAiDubDialog = null
+                if (wasPlaying) {
+                    if (hsEmbedController?.isActive == true) {
+                        hsEmbedController?.setPausedForAiBuffering(false)
+                    } else {
+                        player.handleEvent(CSPlayerEvent.Play, PlayerEventSource.UI)
+                    }
+                }
+                activity?.hideSystemUI()
+            },
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -2694,6 +2883,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         unwrapBundle(arguments)
 
         super.onBindingCreated(binding, savedInstanceState)
+        ensureHsAiController()?.prefetchConfigAsync()
 
         // Avoid showing no links found
         if (generator == null || index == null) {

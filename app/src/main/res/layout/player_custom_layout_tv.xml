@@ -1104,10 +1104,19 @@
                             android:id="@+id/player_tracks_btt"
                             style="@style/VideoButtonTV"
                             android:nextFocusLeft="@id/player_sources_btt"
-                            android:nextFocusRight="@id/player_skip_op"
+                            android:nextFocusRight="@id/player_ai_dub_btt"
                             android:nextFocusUp="@id/player_pause_play"
                             android:text="@string/tracks"
                             app:icon="@drawable/ic_baseline_equalizer_24" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/player_ai_dub_btt"
+                            style="@style/VideoButtonTV"
+                            android:nextFocusLeft="@id/player_tracks_btt"
+                            android:nextFocusRight="@id/player_skip_op"
+                            android:nextFocusUp="@id/player_pause_play"
+                            android:text="@string/hs_ai_dub_button"
+                            app:icon="@drawable/ic_hs_ai_dub_24" />
                     </LinearLayout>
                 </HorizontalScrollView>
             </LinearLayout>

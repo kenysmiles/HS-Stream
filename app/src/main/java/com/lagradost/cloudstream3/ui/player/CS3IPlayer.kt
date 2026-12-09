@@ -85,6 +85,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.debugAssert
+import com.lagradost.cloudstream3.hs.aidub.HsVocalDuckingAudioProcessor
 import com.lagradost.cloudstream3.hs.diagnostics.HsPlayerDiagnostics
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.mvvm.safe
@@ -173,6 +174,28 @@ class CS3IPlayer : IPlayer {
     private var playbackPosition: Long = 0
 
     private val subtitleHelper = PlayerSubtitleHelper()
+    private val vocalDuckingProcessor = HsVocalDuckingAudioProcessor()
+
+    fun setAiVocalDucking(
+        speechActive: Boolean,
+        keepBgmSfx: Boolean,
+        originalVolumeFraction: Float,
+    ) {
+        val clamped = originalVolumeFraction.coerceIn(0f, 1f)
+        vocalDuckingProcessor.updateControl(speechActive, keepBgmSfx, clamped)
+        exoPlayer?.let { exo ->
+            exo.volume = if (speechActive && !vocalDuckingProcessor.isPcmDspActive()) {
+                clamped
+            } else {
+                1.0f
+            }
+        }
+    }
+
+    fun resetAiVocalDucking() {
+        vocalDuckingProcessor.resetControlState()
+        exoPlayer?.volume = 1.0f
+    }
 
     /** If we want to play the audio only in the background when the app is not open */
     private var isAudioOnlyBackground = false
@@ -608,6 +631,7 @@ class CS3IPlayer : IPlayer {
 
         currentTextRenderer = null
         currentSubtitleDecoder = null
+        vocalDuckingProcessor.resetControlState()
 
         exoPlayer?.apply {
             playWhenReady = false
@@ -1124,7 +1148,7 @@ class CS3IPlayer : IPlayer {
                     }
 
                     val factory = if (isSoftwareDecodingEnabled) {
-                        FixedNextRenderersFactory(context).apply {
+                        FixedNextRenderersFactory(context, arrayOf(vocalDuckingProcessor)).apply {
                             setEnableDecoderFallback(true)
                             setExtensionRendererMode(
                                 if (isSoftwareDecodingPreferred)
@@ -1135,7 +1159,7 @@ class CS3IPlayer : IPlayer {
                         }
                     } else {
                         // no nextlib = EXTENSION_RENDERER_MODE_OFF
-                        DefaultRenderersFactory(context)
+                        HsDefaultRenderersFactory(context, arrayOf(vocalDuckingProcessor))
                     }
 
                     val style = CustomDecoder.style

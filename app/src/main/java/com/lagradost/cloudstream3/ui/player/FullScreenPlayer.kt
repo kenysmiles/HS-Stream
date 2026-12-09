@@ -158,6 +158,14 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 autoHide()
             }
         }
+    protected var selectAiDubDialog: Dialog? = null
+        set(value) {
+            val prevField = field
+            field = value
+            if (value == null && prevField != null) {
+                autoHide()
+            }
+        }
 
     /** Checks if any top level dialog is open and showing */
     fun isDialogOpen() =
@@ -165,6 +173,7 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
                 || selectTrackDialog?.isShowing == true
                 || selectSpeedDialog?.isShowing == true
                 || selectSubtitlesDialog?.isShowing == true
+                || selectAiDubDialog?.isShowing == true
                 || isShowingEpisodeOverlay
 
     private fun scheduleMetadataVisibility() {
@@ -233,6 +242,10 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
     open fun showTracksDialogue() {
         throw NotImplementedError()
+    }
+
+    open fun showAiDubDialogue() {
+        // Implemented in GeneratorPlayer
     }
 
     open fun openOnlineSubPicker(
@@ -1298,6 +1311,10 @@ open class FullScreenPlayer : AbstractPlayerFragment<FragmentPlayerBinding>(
 
             playerTracksBtt.setOnClickListener {
                 showTracksDialogue()
+            }
+
+            playerAiDubBtt.setOnClickListener {
+                showAiDubDialogue()
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

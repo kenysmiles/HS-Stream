@@ -1,0 +1,416 @@
+package com.lagradost.cloudstream3.hs.aidub
+
+import android.content.Context
+import com.lagradost.cloudstream3.BuildConfig
+import com.lagradost.cloudstream3.USER_AGENT
+import com.lagradost.cloudstream3.app
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+object HsAiDubApiClient {
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val binaryMediaType = "application/octet-stream".toMediaType()
+    private const val MAX_AUDIO_CACHE_BYTES_STANDARD = 48L * 1024L * 1024L
+    private const val MAX_AUDIO_CACHE_BYTES_Q10 = 16L * 1024L * 1024L
+
+    private val apiClient by lazy {
+        app.baseClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    suspend fun getConfig(serverUrl: String): HsAiHubConfig? = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val text = executeText("GET", "$base/api/config") ?: return@withContext null
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+        val rawVoices = json.optJSONArray("voices") ?: JSONArray()
+        val parsedVoices = buildList {
+            for (i in 0 until rawVoices.length()) {
+                val item = rawVoices.optJSONObject(i) ?: continue
+                val id = item.optString("id").trim()
+                if (id.isEmpty()) continue
+                add(
+                    HsAiVoiceOption(
+                        id = id,
+                        label = item.optString("label").ifBlank { id },
+                        description = item.optString("description"),
+                        gender = item.optString("gender"),
+                        isBuiltin = item.optBoolean("isBuiltin", false),
+                    )
+                )
+            }
+        }
+        val multi = json.optJSONObject("multiVoice")
+        HsAiHubConfig(
+            voices = HsAiDefaultVoices.withAutoMulti(parsedVoices),
+            multiMaleVoice = multi?.optString("maleVoice").orEmpty(),
+            multiFemaleVoice = multi?.optString("femaleVoice").orEmpty(),
+        )
+    }
+
+    suspend fun createSession(serverUrl: String, payload: JSONObject): HsAiSessionCreated? =
+        withContext(Dispatchers.IO) {
+            val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+            val text = executeText("POST", "$base/api/watch/sessions", bodyJson = payload.toString())
+                ?: return@withContext null
+            val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            val sessionId = json.optString("sessionId")
+            val token = json.optString("token")
+            if (sessionId.isBlank() || token.isBlank()) return@withContext null
+            HsAiSessionCreated(
+                sessionId = sessionId,
+                token = token,
+                bvid = json.optString("bvid"),
+                cid = json.optString("cid"),
+                platform = json.optString("platform"),
+                durationSec = json.optDouble("duration", 0.0),
+                hlsRelay = parseHlsRelay(json.optJSONObject("hlsRelay")),
+                audioRelay = parseAudioRelay(json.optJSONObject("audioRelay")),
+            )
+        }
+
+    suspend fun getSegments(
+        serverUrl: String,
+        sessionId: String,
+        token: String,
+        fromSec: Double,
+        voiceId: String,
+        maleVoice: String,
+        femaleVoice: String,
+        targetSeconds: Double,
+        includeAudio: Boolean,
+        priority: Int,
+    ): HsAiSegmentsResponse? = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val url = buildString {
+            append(base)
+            append("/api/watch/sessions/").append(sessionId.urlEncode()).append("/segments")
+            append("?from=").append(fromSec)
+            append("&fromTime=").append(fromSec)
+            append("&voice=").append(voiceId.urlEncode())
+            if (maleVoice.isNotBlank()) append("&maleVoice=").append(maleVoice.urlEncode())
+            if (femaleVoice.isNotBlank()) append("&femaleVoice=").append(femaleVoice.urlEncode())
+            append("&targetSeconds=").append(targetSeconds)
+            append("&includeAudio=").append(includeAudio)
+            append("&priority=").append(priority)
+            append("&progressive=true")
+        }
+        val text = executeText("GET", url, sessionToken = token) ?: return@withContext null
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+        val rawSubs = json.optJSONArray("subtitles") ?: JSONArray()
+        val subs = ArrayList<HsAiSubtitleCue>(rawSubs.length())
+        for (i in 0 until rawSubs.length()) {
+            val obj = rawSubs.optJSONObject(i) ?: continue
+            val textVi = obj.optString("textVi").ifBlank { obj.optString("text") }.trim()
+            if (textVi.isEmpty()) continue
+            subs += HsAiSubtitleCue(
+                index = obj.optInt("index", i + 1),
+                startSec = obj.optDouble("start", 0.0),
+                endSec = obj.optDouble("end", 0.0),
+                textVi = textVi,
+                textOrig = obj.optString("textOrig"),
+                speakerGender = obj.optString("speakerGender", "male"),
+                emotion = obj.optString("emotion", "neutral"),
+                voiceId = obj.optString("voiceId", voiceId),
+                audioReady = obj.optBoolean("audioReady", false),
+                audioUrl = obj.optString("audioUrl").takeIf { it.isNotBlank() && it != "null" },
+                silentCue = obj.optBoolean("silentCue", false),
+            )
+        }
+        HsAiSegmentsResponse(
+            bvid = json.optString("bvid"),
+            cid = json.optString("cid"),
+            preparing = json.optBoolean("preparing", false),
+            complete = json.optBoolean("complete", false),
+            asrComplete = json.optBoolean("asrComplete", true),
+            durationSec = json.optDouble("duration", 0.0),
+            subtitleUntil = json.optDouble("subtitleUntil", 0.0),
+            audioUntil = json.optDouble("audioUntil", 0.0),
+            readyUntil = json.optDouble("readyUntil", 0.0),
+            recommendedTargetSeconds = json.optDouble("recommendedTargetSeconds", targetSeconds),
+            retryAfterMs = json.optLong("retryAfterMs", 750L).coerceIn(300L, 4000L),
+            stage = json.optString("stage"),
+            progress = json.optInt("progress", 0),
+            stageText = json.optString("stageText"),
+            preparationError = json.optString("preparationError"),
+            preparationErrorCode = json.optString("preparationErrorCode"),
+            hlsRelay = parseHlsRelay(json.optJSONObject("hlsRelay")),
+            audioRelay = parseAudioRelay(json.optJSONObject("audioRelay")),
+            subtitles = subs,
+        )
+    }
+
+    suspend fun submitHlsPlaylist(
+        serverUrl: String,
+        sessionId: String,
+        token: String,
+        playlistUrl: String,
+        playlistText: String,
+    ): HsAiHlsRelayInstruction? = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val body = JSONObject()
+            .put("playlistUrl", playlistUrl)
+            .put("playlistText", playlistText)
+            .toString()
+        val text = executeText(
+            "POST",
+            "$base/api/watch/sessions/${sessionId.urlEncode()}/hls-playlist",
+            sessionToken = token,
+            bodyJson = body,
+        ) ?: return@withContext null
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+        parseHlsRelay(json.optJSONObject("hlsRelay"))
+    }
+
+    suspend fun uploadHlsBatch(
+        serverUrl: String,
+        sessionId: String,
+        token: String,
+        batchKey: String,
+        buffer: ByteArray,
+    ): HsAiHlsRelayInstruction? = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val url = "$base/api/watch/sessions/${sessionId.urlEncode()}/hls-relay?batchKey=${batchKey.urlEncode()}"
+        val text = executeBinaryPost(url, token, buffer) ?: return@withContext null
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+        parseHlsRelay(json.optJSONObject("hlsRelay"))
+    }
+
+    suspend fun uploadAudioRelay(
+        serverUrl: String,
+        sessionId: String,
+        token: String,
+        stage: String,
+        mimeType: String,
+        totalBytes: Long,
+        offsetSec: Double,
+        buffer: ByteArray,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val url = buildString {
+            append(base).append("/api/watch/sessions/").append(sessionId.urlEncode()).append("/audio-relay")
+            append("?stage=").append(stage.urlEncode())
+            append("&mimeType=").append(mimeType.urlEncode())
+            if (totalBytes > 0L) append("&totalBytes=").append(totalBytes)
+            append("&offsetSec=").append(offsetSec)
+        }
+        executeBinaryPost(url, token, buffer) != null
+    }
+
+    suspend fun submitFrameOcr(
+        serverUrl: String,
+        sessionId: String,
+        token: String,
+        framesJson: JSONArray,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val body = JSONObject().put("frames", framesJson).toString()
+        executeText(
+            "POST",
+            "$base/api/watch/sessions/${sessionId.urlEncode()}/frame-ocr",
+            sessionToken = token,
+            bodyJson = body,
+        ) != null
+    }
+
+    suspend fun sendHeartbeat(serverUrl: String, sessionId: String, token: String) {
+        withContext(Dispatchers.IO) {
+            val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+            executeText(
+                "POST",
+                "$base/api/watch/sessions/${sessionId.urlEncode()}/heartbeat",
+                sessionToken = token,
+                bodyJson = "{}",
+            )
+        }
+    }
+
+    suspend fun cancelSession(serverUrl: String, sessionId: String, token: String) {
+        withContext(Dispatchers.IO) {
+            val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+            executeText(
+                "POST",
+                "$base/api/watch/sessions/${sessionId.urlEncode()}/asr/cancel",
+                sessionToken = token,
+                bodyJson = "{}",
+            )
+        }
+    }
+
+    suspend fun fetchCachedAudioFile(
+        context: Context,
+        serverUrl: String,
+        rawAudioUrl: String,
+    ): File? = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val resolvedUrl = when {
+            rawAudioUrl.startsWith("http://", true) || rawAudioUrl.startsWith("https://", true) -> rawAudioUrl
+            rawAudioUrl.startsWith("/") -> "$base$rawAudioUrl"
+            else -> "$base/$rawAudioUrl"
+        }
+        val cacheDir = HsAiDubPreferences.audioCacheDir(context)
+        val ext = resolvedUrl.substringBefore('?').substringAfterLast('.', "mp3")
+            .lowercase()
+            .takeIf { it in setOf("mp3", "wav", "ogg", "m4a", "webm") } ?: "mp3"
+        val outFile = File(cacheDir, "${sha256Hex(resolvedUrl)}.$ext")
+        if (outFile.isFile && outFile.length() > 128L) {
+            outFile.setLastModified(System.currentTimeMillis())
+            return@withContext outFile
+        }
+
+        val bytes = runCatching {
+            val req = Request.Builder()
+                .url(resolvedUrl)
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build()
+            apiClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body.bytes()
+            }
+        }.getOrNull() ?: return@withContext null
+
+        if (bytes.size <= 128) return@withContext null
+        val tmpFile = File(cacheDir, ".tmp_${System.nanoTime()}.$ext")
+        runCatching {
+            tmpFile.writeBytes(bytes)
+            if (!tmpFile.renameTo(outFile)) {
+                outFile.writeBytes(bytes)
+                tmpFile.delete()
+            }
+        }.onFailure {
+            tmpFile.delete()
+            return@withContext null
+        }
+
+        trimAudioCacheIfNeeded(cacheDir)
+        outFile
+    }
+
+    private fun trimAudioCacheIfNeeded(cacheDir: File) {
+        val capBytes = if (BuildConfig.Q10_LITE) MAX_AUDIO_CACHE_BYTES_Q10 else MAX_AUDIO_CACHE_BYTES_STANDARD
+        val files = cacheDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".tmp_") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= capBytes) return
+        val sorted = files.sortedBy { it.lastModified() }
+        for (f in sorted) {
+            if (total <= capBytes * 80 / 100) break
+            val len = f.length()
+            if (f.delete()) total -= len
+        }
+    }
+
+    private fun executeText(
+        method: String,
+        url: String,
+        sessionToken: String = "",
+        bodyJson: String? = null,
+    ): String? = runCatching {
+        val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
+        if (sessionToken.isNotBlank()) {
+            builder.header("X-Session-Token", sessionToken)
+        }
+        if (method == "POST") {
+            builder.post((bodyJson ?: "{}").toRequestBody(jsonMediaType))
+        } else {
+            builder.get()
+        }
+        apiClient.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            resp.body.string()
+        }
+    }.getOrNull()
+
+    private fun executeBinaryPost(url: String, sessionToken: String, bytes: ByteArray): String? =
+        runCatching {
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .post(bytes.toRequestBody(binaryMediaType))
+            if (sessionToken.isNotBlank()) {
+                builder.header("X-Session-Token", sessionToken)
+            }
+            apiClient.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body.string()
+            }
+        }.getOrNull()
+
+    private fun parseHlsRelay(obj: JSONObject?): HsAiHlsRelayInstruction? {
+        if (obj == null) return null
+        val mode = obj.optString("mode")
+        if (mode.isBlank()) return null
+        val rawBatches = obj.optJSONArray("batches")
+        val batches = mutableListOf<HsAiRelayBatch>()
+        if (rawBatches != null) {
+            for (i in 0 until rawBatches.length()) {
+                val b = rawBatches.optJSONObject(i) ?: continue
+                val key = b.optString("batchKey")
+                val urlsArr = b.optJSONArray("urls") ?: JSONArray()
+                val urls = List(urlsArr.length()) { idx -> urlsArr.optString(idx) }.filter { it.isNotBlank() }
+                val idxArr = b.optJSONArray("segIndices") ?: JSONArray()
+                val indices = List(idxArr.length()) { idx -> idxArr.optInt(idx) }
+                val keyObj = b.optJSONObject("key")
+                batches += HsAiRelayBatch(
+                    batchKey = key,
+                    segIndices = indices,
+                    urls = urls,
+                    startSec = b.optDouble("startSec", 0.0),
+                    endSec = b.optDouble("endSec", 0.0),
+                    referer = b.optString("referer"),
+                    fastStart = b.optBoolean("fastStart", false),
+                    initUrl = b.optString("initUrl"),
+                    initByteRange = b.optString("initByteRange"),
+                    keyMethod = keyObj?.optString("method").orEmpty(),
+                    keyUri = keyObj?.optString("uri").orEmpty(),
+                    keyIvHex = keyObj?.optString("iv").orEmpty(),
+                )
+            }
+        }
+        return HsAiHlsRelayInstruction(
+            mode = mode,
+            m3u8Url = obj.optString("m3u8Url"),
+            referer = obj.optString("referer"),
+            batches = batches,
+        )
+    }
+
+    private fun parseAudioRelay(obj: JSONObject?): HsAiAudioRelayInstruction? {
+        if (obj == null) return null
+        val mode = obj.optString("mode")
+        if (mode.isBlank()) return null
+        val backupsArr = obj.optJSONArray("backupUrls") ?: JSONArray()
+        val backups = List(backupsArr.length()) { idx -> backupsArr.optString(idx) }.filter { it.isNotBlank() }
+        return HsAiAudioRelayInstruction(
+            mode = mode,
+            mediaUrl = obj.optString("mediaUrl"),
+            backupUrls = backups,
+            referer = obj.optString("referer"),
+            stage1Bytes = obj.optLong("stage1Bytes", 420_000L),
+            maxBytes = obj.optLong("maxBytes", 24L * 1024L * 1024L),
+            seekSec = if (obj.has("seekSec") && !obj.isNull("seekSec")) obj.optDouble("seekSec") else null,
+            windowDurationSec = if (obj.has("windowDurationSec") && !obj.isNull("windowDurationSec")) obj.optDouble("windowDurationSec") else null,
+        )
+    }
+
+    private fun sha256Hex(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        digest.forEach { b -> sb.append("%02x".format(b)) }
+        return sb.toString()
+    }
+
+    private fun String.urlEncode(): String = URLEncoder.encode(this, Charsets.UTF_8.name())
+}
+

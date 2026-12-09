@@ -815,4 +815,12 @@
     <string name="yanhh3d_manual_domain_dialog_title">Enter the current YANHH3D domain</string>
     <string name="yanhh3d_manual_domain_summary_auto">Automatically checks redirects and fallback domains</string>
     <string name="yanhh3d_manual_domain_invalid">Enter a valid YANHH3D HTTPS domain</string>
+    <string name="hs_ai_dub_button">AI Dubbing</string>
+    <string name="hs_ai_dub_category">Suri AI Translation &amp; Dubbing</string>
+    <string name="hs_ai_server_url_key" translatable="false">hs_ai_server_url</string>
+    <string name="hs_ai_server_url_title">Hugging Face Server URL</string>
+    <string name="hs_ai_default_voice_key" translatable="false">hs_ai_default_voice</string>
+    <string name="hs_ai_default_voice_title">Default AI Voice</string>
+    <string name="hs_ai_clear_cache_key" translatable="false">hs_ai_clear_cache</string>
+    <string name="hs_ai_clear_cache_title">Clear AI Dubbing Audio Cache</string>
 </resources>

@@ -1,11 +1,18 @@
 package com.lagradost.cloudstream3.ui.settings
 
 import android.os.Bundle
+import android.text.InputType
 import android.text.format.Formatter.formatShortFileSize
 import android.view.View
+import android.widget.EditText
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.edit
 import androidx.preference.PreferenceManager
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.hs.aidub.HsAiDefaultVoices
+import com.lagradost.cloudstream3.hs.aidub.HsAiDubApiClient
+import com.lagradost.cloudstream3.hs.aidub.HsAiDubPreferences
 import com.lagradost.cloudstream3.actions.VideoClickActionHolder
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.ui.BasePreferenceFragmentCompat
@@ -324,6 +331,69 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
                     logError(e)
                 }
                 return@setOnPreferenceClickListener true
+            }
+        }
+
+        getPref(R.string.hs_ai_server_url_key)?.let { pref ->
+            val ctx = pref.context
+            pref.summary = HsAiDubPreferences.getServerUrl(ctx)
+            pref.setOnPreferenceClickListener {
+                val input = EditText(ctx).apply {
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                    setText(HsAiDubPreferences.getServerUrl(ctx))
+                }
+                AlertDialog.Builder(ctx)
+                    .setTitle(R.string.hs_ai_server_url_title)
+                    .setView(input)
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.ok) { _, _ ->
+                        HsAiDubPreferences.setServerUrl(ctx, input.text?.toString().orEmpty())
+                        pref.summary = HsAiDubPreferences.getServerUrl(ctx)
+                    }
+                    .show()
+                true
+            }
+        }
+
+        getPref(R.string.hs_ai_default_voice_key)?.let { pref ->
+            val ctx = pref.context
+            fun currentLabel(list: List<com.lagradost.cloudstream3.hs.aidub.HsAiVoiceOption>): String {
+                val curId = HsAiDubPreferences.getDefaultVoiceId(ctx)
+                return list.firstOrNull { it.id == curId }?.label ?: curId
+            }
+            pref.summary = currentLabel(HsAiDefaultVoices.builtinList)
+            pref.setOnPreferenceClickListener {
+                ioSafe {
+                    val serverVoices = HsAiDubApiClient.getConfig(HsAiDubPreferences.getServerUrl(ctx))?.voices
+                        ?: HsAiDefaultVoices.builtinList
+                    activity?.runOnUiThread {
+                        val labels = serverVoices.map { it.label }
+                        val curIdx = serverVoices.indexOfFirst { it.id == HsAiDubPreferences.getDefaultVoiceId(ctx) }.coerceAtLeast(0)
+                        activity?.showBottomDialog(
+                            labels,
+                            curIdx,
+                            getString(R.string.hs_ai_default_voice_title),
+                            true,
+                            {},
+                        ) { pickedIdx ->
+                            val picked = serverVoices[pickedIdx]
+                            HsAiDubPreferences.setDefaultVoiceId(ctx, picked.id)
+                            pref.summary = picked.label
+                        }
+                    }
+                }
+                true
+            }
+        }
+
+        getPref(R.string.hs_ai_clear_cache_key)?.let { pref ->
+            val ctx = pref.context
+            pref.summary = formatShortFileSize(ctx, HsAiDubPreferences.audioCacheSizeBytes(ctx))
+            pref.setOnPreferenceClickListener {
+                val freed = HsAiDubPreferences.clearAudioCache(ctx)
+                pref.summary = formatShortFileSize(ctx, HsAiDubPreferences.audioCacheSizeBytes(ctx))
+                Toast.makeText(ctx, "Đã dọn ${formatShortFileSize(ctx, freed)} cache giọng AI", Toast.LENGTH_SHORT).show()
+                true
             }
         }
     }

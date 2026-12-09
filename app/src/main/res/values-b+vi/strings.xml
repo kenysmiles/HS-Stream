@@ -754,4 +754,9 @@
     <string name="yanhh3d_manual_domain_dialog_title">Nhập tên miền YANHH3D hiện tại</string>
     <string name="yanhh3d_manual_domain_summary_auto">Tự động kiểm tra chuyển hướng và tên miền dự phòng</string>
     <string name="yanhh3d_manual_domain_invalid">Vui lòng nhập tên miền HTTPS hợp lệ của YANHH3D</string>
+    <string name="hs_ai_dub_button">Thuyết minh AI</string>
+    <string name="hs_ai_dub_category">Suri AI Dịch &amp; Lồng Tiếng</string>
+    <string name="hs_ai_server_url_title">Địa chỉ Server Hugging Face</string>
+    <string name="hs_ai_default_voice_title">Giọng đọc AI mặc định</string>
+    <string name="hs_ai_clear_cache_title">Xóa bộ nhớ đệm giọng đọc AI</string>
 </resources>

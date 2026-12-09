@@ -62,6 +62,21 @@
     </PreferenceCategory>
 
 
+    <PreferenceCategory android:title="@string/hs_ai_dub_category">
+        <Preference
+            android:icon="@drawable/ic_hs_ai_dub_24"
+            android:key="@string/hs_ai_server_url_key"
+            android:title="@string/hs_ai_server_url_title" />
+        <Preference
+            android:icon="@drawable/ic_hs_ai_dub_24"
+            android:key="@string/hs_ai_default_voice_key"
+            android:title="@string/hs_ai_default_voice_title" />
+        <Preference
+            android:icon="@drawable/ic_baseline_delete_outline_24"
+            android:key="@string/hs_ai_clear_cache_key"
+            android:title="@string/hs_ai_clear_cache_title" />
+    </PreferenceCategory>
+
     <PreferenceCategory android:title="@string/pref_category_player_features">
         <Preference
             android:icon="@drawable/ic_baseline_people_24"

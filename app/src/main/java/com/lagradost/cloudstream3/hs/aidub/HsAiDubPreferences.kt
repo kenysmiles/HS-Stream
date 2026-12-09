@@ -1,0 +1,112 @@
+package com.lagradost.cloudstream3.hs.aidub
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONObject
+import java.io.File
+
+object HsAiDubPreferences {
+    private const val PREFS_NAME = "hs_ai_dub_settings"
+    private const val KEY_SERVER_URL = "global_server_url"
+    private const val KEY_DEFAULT_VOICE = "global_default_voice"
+    private const val KEY_MOVIE_PREFIX = "movie_"
+    private const val AUDIO_CACHE_DIR = "hs_ai_dub_audio"
+
+    const val DEFAULT_SERVER_URL = "https://kenysmiles-hstranslator-narration.hf.space"
+    const val DEFAULT_VOICE_ID = "auto_multi"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun normalizeServerUrl(rawUrl: String?): String {
+        val clean = rawUrl?.trim().orEmpty().trimEnd('/')
+        if (clean.isBlank()) return DEFAULT_SERVER_URL
+        return if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) {
+            clean
+        } else {
+            "https://$clean"
+        }
+    }
+
+    fun getServerUrl(context: Context): String =
+        normalizeServerUrl(prefs(context).getString(KEY_SERVER_URL, DEFAULT_SERVER_URL))
+
+    fun setServerUrl(context: Context, rawUrl: String) {
+        val normalized = normalizeServerUrl(rawUrl)
+        prefs(context).edit().putString(KEY_SERVER_URL, normalized).apply()
+    }
+
+    fun getDefaultVoiceId(context: Context): String =
+        prefs(context).getString(KEY_DEFAULT_VOICE, DEFAULT_VOICE_ID)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_VOICE_ID
+
+    fun setDefaultVoiceId(context: Context, voiceId: String) {
+        val clean = voiceId.trim().ifBlank { DEFAULT_VOICE_ID }
+        prefs(context).edit().putString(KEY_DEFAULT_VOICE, clean).apply()
+    }
+
+    fun effectiveVoiceId(context: Context, movieSettings: HsAiMovieSettings): String =
+        movieSettings.voiceId.takeIf { it.isNotBlank() } ?: getDefaultVoiceId(context)
+
+    fun loadForMovie(context: Context, mediaId: String?): HsAiMovieSettings {
+        val cleanId = mediaId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return HsAiMovieSettings()
+        val raw = prefs(context).getString(KEY_MOVIE_PREFIX + cleanId, null) ?: return HsAiMovieSettings()
+        return decodeMovieSettings(raw)
+    }
+
+    fun saveForMovie(context: Context, mediaId: String?, settings: HsAiMovieSettings) {
+        val cleanId = mediaId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return
+        prefs(context).edit().putString(KEY_MOVIE_PREFIX + cleanId, encodeMovieSettings(settings)).apply()
+    }
+
+    internal fun encodeMovieSettings(settings: HsAiMovieSettings): String =
+        JSONObject()
+            .put("dubEnabled", settings.dubEnabled)
+            .put("subVisible", settings.subVisible)
+            .put("keepBgmSfx", settings.keepBgmSfx)
+            .put("originalVolumePercent", settings.originalVolumePercent.coerceIn(0, 100))
+            .put("neonText", settings.neonText)
+            .put("maskHardsubBox", settings.maskHardsubBox)
+            .put("voiceId", settings.voiceId)
+            .put("sourceMode", settings.sourceMode.wireValue)
+            .put("selectedTrackUrl", settings.selectedTrackUrl)
+            .put("customFileUri", settings.customFileUri)
+            .put("customFileName", settings.customFileName)
+            .put("syncDelayMs", settings.syncDelayMs.coerceIn(-3000L, 3000L))
+            .toString()
+
+    internal fun decodeMovieSettings(raw: String?): HsAiMovieSettings {
+        if (raw.isNullOrBlank()) return HsAiMovieSettings()
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return HsAiMovieSettings()
+        return HsAiMovieSettings(
+            dubEnabled = json.optBoolean("dubEnabled", false),
+            subVisible = json.optBoolean("subVisible", false),
+            keepBgmSfx = json.optBoolean("keepBgmSfx", true),
+            originalVolumePercent = json.optInt("originalVolumePercent", 25).coerceIn(0, 100),
+            neonText = json.optBoolean("neonText", true),
+            maskHardsubBox = json.optBoolean("maskHardsubBox", true),
+            voiceId = json.optString("voiceId", ""),
+            sourceMode = HsAiSourceMode.fromWire(json.optString("sourceMode", "auto")),
+            selectedTrackUrl = json.optString("selectedTrackUrl", ""),
+            customFileUri = json.optString("customFileUri", ""),
+            customFileName = json.optString("customFileName", ""),
+            syncDelayMs = json.optLong("syncDelayMs", 0L).coerceIn(-3000L, 3000L),
+        )
+    }
+
+    fun audioCacheDir(context: Context): File =
+        File(context.applicationContext.cacheDir, AUDIO_CACHE_DIR).apply { mkdirs() }
+
+    fun audioCacheSizeBytes(context: Context): Long =
+        audioCacheDir(context).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    fun clearAudioCache(context: Context): Long {
+        val dir = audioCacheDir(context)
+        val freed = audioCacheSizeBytes(context)
+        dir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+        return freed
+    }
+}
+

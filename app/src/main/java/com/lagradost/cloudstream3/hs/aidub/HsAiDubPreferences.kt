@@ -13,7 +13,7 @@ object HsAiDubPreferences {
     private const val AUDIO_CACHE_DIR = "hs_ai_dub_audio"
 
     const val DEFAULT_SERVER_URL = "https://kenysmiles-hstranslator-narration.hf.space"
-    const val DEFAULT_VOICE_ID = "auto_multi"
+    const val DEFAULT_VOICE_ID = "piper_ngochuyen"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -37,16 +37,20 @@ object HsAiDubPreferences {
     }
 
     fun getDefaultVoiceId(context: Context): String =
-        prefs(context).getString(KEY_DEFAULT_VOICE, DEFAULT_VOICE_ID)
-            ?.takeIf { it.isNotBlank() } ?: DEFAULT_VOICE_ID
+        HsAiDefaultVoices.sanitizeVoiceId(prefs(context).getString(KEY_DEFAULT_VOICE, DEFAULT_VOICE_ID))
 
     fun setDefaultVoiceId(context: Context, voiceId: String) {
-        val clean = voiceId.trim().ifBlank { DEFAULT_VOICE_ID }
+        val clean = HsAiDefaultVoices.sanitizeVoiceId(voiceId)
         prefs(context).edit().putString(KEY_DEFAULT_VOICE, clean).apply()
     }
 
-    fun effectiveVoiceId(context: Context, movieSettings: HsAiMovieSettings): String =
-        movieSettings.voiceId.takeIf { it.isNotBlank() } ?: getDefaultVoiceId(context)
+    fun effectiveVoiceId(context: Context, movieSettings: HsAiMovieSettings): String {
+        val clean = movieSettings.voiceId.trim()
+        if (clean.isNotBlank() && !clean.equals("auto_multi", ignoreCase = true)) {
+            return clean
+        }
+        return getDefaultVoiceId(context)
+    }
 
     fun loadForMovie(context: Context, mediaId: String?): HsAiMovieSettings {
         val cleanId = mediaId?.trim().orEmpty()
@@ -65,11 +69,12 @@ object HsAiDubPreferences {
         JSONObject()
             .put("dubEnabled", settings.dubEnabled)
             .put("subVisible", settings.subVisible)
-            .put("keepBgmSfx", settings.keepBgmSfx)
+            .put("duckingEnabled", settings.duckingEnabled)
             .put("originalVolumePercent", settings.originalVolumePercent.coerceIn(0, 100))
             .put("neonText", settings.neonText)
             .put("maskHardsubBox", settings.maskHardsubBox)
-            .put("voiceId", settings.voiceId)
+            .put("voiceId", settings.voiceId.takeUnless { it.equals("auto_multi", ignoreCase = true) }.orEmpty())
+            .put("emotionMode", settings.emotionMode.wireValue)
             .put("sourceMode", settings.sourceMode.wireValue)
             .put("selectedTrackUrl", settings.selectedTrackUrl)
             .put("customFileUri", settings.customFileUri)
@@ -80,14 +85,22 @@ object HsAiDubPreferences {
     internal fun decodeMovieSettings(raw: String?): HsAiMovieSettings {
         if (raw.isNullOrBlank()) return HsAiMovieSettings()
         val json = runCatching { JSONObject(raw) }.getOrNull() ?: return HsAiMovieSettings()
+        val duckEnabled = when {
+            json.has("duckingEnabled") -> json.optBoolean("duckingEnabled", true)
+            json.has("keepBgmSfx") -> json.optBoolean("keepBgmSfx", true)
+            else -> true
+        }
+        val rawVoice = json.optString("voiceId", "")
+        val safeVoice = if (rawVoice.equals("auto_multi", ignoreCase = true)) "" else rawVoice
         return HsAiMovieSettings(
             dubEnabled = json.optBoolean("dubEnabled", false),
             subVisible = json.optBoolean("subVisible", false),
-            keepBgmSfx = json.optBoolean("keepBgmSfx", true),
-            originalVolumePercent = json.optInt("originalVolumePercent", 25).coerceIn(0, 100),
+            duckingEnabled = duckEnabled,
+            originalVolumePercent = json.optInt("originalVolumePercent", 60).coerceIn(0, 100),
             neonText = json.optBoolean("neonText", true),
             maskHardsubBox = json.optBoolean("maskHardsubBox", true),
-            voiceId = json.optString("voiceId", ""),
+            voiceId = safeVoice,
+            emotionMode = HsAiEmotionMode.fromWire(json.optString("emotionMode", "off")),
             sourceMode = HsAiSourceMode.fromWire(json.optString("sourceMode", "auto")),
             selectedTrackUrl = json.optString("selectedTrackUrl", ""),
             customFileUri = json.optString("customFileUri", ""),
@@ -109,4 +122,3 @@ object HsAiDubPreferences {
         return freed
     }
 }
-

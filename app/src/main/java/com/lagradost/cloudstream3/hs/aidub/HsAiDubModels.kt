@@ -15,28 +15,85 @@ enum class HsAiSourceMode(val wireValue: String, val label: String) {
     }
 }
 
+enum class HsAiEmotionMode(val wireValue: String, val label: String) {
+    OFF("off", "Tắt (Mặc định - Đều giọng)"),
+    MILD("mild", "Nhẹ (Thuyết minh mượt)"),
+    FULL("full", "Đầy đủ (Biểu cảm rõ)");
+
+    companion object {
+        fun fromWire(value: String?): HsAiEmotionMode {
+            val clean = value?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.wireValue == clean } ?: OFF
+        }
+    }
+}
+
+object HsAiTextSanitizer {
+    private val multiSpaceRegex = Regex("""[ \t]{2,}""")
+
+    fun stripEmojis(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val cp = Character.codePointAt(raw, i)
+            val charCount = Character.charCount(cp)
+            val isEmoji = (cp in 0x1F000..0x1FAFF) ||
+                (cp in 0x2300..0x23FF) ||
+                (cp in 0x2600..0x27BF) ||
+                (cp in 0x2B00..0x2BFF) ||
+                cp == 0x200D ||
+                cp == 0xFE0E ||
+                cp == 0xFE0F
+            if (!isEmoji) {
+                sb.appendCodePoint(cp)
+            }
+            i += charCount
+        }
+        return sb.toString().replace(multiSpaceRegex, " ").trim()
+    }
+}
+
 data class HsAiVoiceOption(
     val id: String,
     val label: String,
     val description: String = "",
     val gender: String = "",
     val isBuiltin: Boolean = false,
-)
+    val provider: String = "",
+) {
+    fun providerBadge(): String = when (provider.lowercase()) {
+        "edge_tts" -> "Edge"
+        "piper_onnx" -> "Piper"
+        "vieneu_onnx" -> "VieNeu"
+        "gemini_tts" -> "Gemini"
+        "google_cloud_tts" -> "Google Cloud"
+        "local_gpu_f5" -> "Clone"
+        else -> ""
+    }
+
+    fun formattedTitle(): String {
+        val badge = providerBadge()
+        return if (badge.isNotBlank()) "$label ($badge)" else label
+    }
+}
 
 data class HsAiHubConfig(
     val voices: List<HsAiVoiceOption>,
-    val multiMaleVoice: String,
-    val multiFemaleVoice: String,
+    val defaultVoiceId: String = HsAiDubPreferences.DEFAULT_VOICE_ID,
+    val bufferTargetSeconds: Double = 120.0,
+    val bufferResumeSeconds: Double = 12.0,
 )
 
 data class HsAiMovieSettings(
     val dubEnabled: Boolean = false,
     val subVisible: Boolean = false,
-    val keepBgmSfx: Boolean = true,
-    val originalVolumePercent: Int = 25,
+    val duckingEnabled: Boolean = true,
+    val originalVolumePercent: Int = 60,
     val neonText: Boolean = true,
     val maskHardsubBox: Boolean = true,
     val voiceId: String = "",
+    val emotionMode: HsAiEmotionMode = HsAiEmotionMode.OFF,
     val sourceMode: HsAiSourceMode = HsAiSourceMode.AUTO,
     val selectedTrackUrl: String = "",
     val customFileUri: String = "",
@@ -132,24 +189,32 @@ data class HsAiSegmentsResponse(
 
 object HsAiDefaultVoices {
     val builtinList = listOf(
-        HsAiVoiceOption("auto_multi", "🎭 Tự động Đa giọng (Nam & Nữ)", "Phân vai Nam/Nữ tự nhiên", "multi", true),
-        HsAiVoiceOption("clone_0174ce5a", "🔥 Khang (Nam - Truyền cảm)", "Giọng nam clone HF Space", "male", false),
-        HsAiVoiceOption("clone_a8ea9e88", "🌸 Lily (Nữ - Tự nhiên)", "Giọng nữ clone HF Space", "female", false),
-        HsAiVoiceOption("clone_seed_dantruyen", "📖 Dẫn Truyện (Nam trầm)", "Kể chuyện / review phim", "male", false),
-        HsAiVoiceOption("clone_f1de6509", "🎀 Miu (Nữ trẻ)", "Nhân vật nữ trẻ trung", "female", false),
-        HsAiVoiceOption("ngochuyen", "🎙️ Ngọc Huyền (Nữ chuẩn)", "Edge TTS tốc độ cao", "female", true),
-        HsAiVoiceOption("namtram", "🎙️ Nam Trầm (Nam chuẩn)", "Edge TTS trầm ấm", "male", true),
-        HsAiVoiceOption("cophong", "⚔️ Cổ Phong (Tiên hiệp)", "Hợp phim kiếm hiệp / 3D", "male", true),
+        HsAiVoiceOption("piper_ngochuyen", "Ngọc Huyền Pro (Siêu tốc)", "Nữ - Piper - Nhẹ nhàng, review phim & đọc truyện (Mặc định)", "female", true, "piper_onnx"),
+        HsAiVoiceOption("ngochuyen", "Ngọc Huyền", "Nữ dịu dàng, truyền cảm (Edge TTS)", "female", true, "edge_tts"),
+        HsAiVoiceOption("anhkhoi", "Anh Khôi", "Nam miền Bắc - Sáng rõ, trẻ trung", "male", true, "edge_tts"),
+        HsAiVoiceOption("vieneu_thucdoan", "Thục Đoan (Miền Nam)", "Nữ miền Nam - VieNeu - Kể chuyện truyền cảm", "female", true, "vieneu_onnx"),
+        HsAiVoiceOption("piper_ngocngan", "Nguyễn Ngọc Ngạn (Siêu tốc)", "Nam - Piper - Đọc truyện kinh dị, kể chuyện truyền cảm", "male", true, "piper_onnx"),
+        HsAiVoiceOption("piper_minhkhang", "Minh Khang (Siêu tốc)", "Nam - Piper - Tự nhiên, thuyết minh phim tài liệu", "male", true, "piper_onnx"),
+        HsAiVoiceOption("piper_manhdung", "Mạnh Dũng (Siêu tốc)", "Nam - Piper - Mạnh mẽ, phim hành động & kiếm hiệp", "male", true, "piper_onnx"),
+        HsAiVoiceOption("vieneu_thuydung", "Thùy Dung (Miền Nam)", "Nữ miền Nam - VieNeu - Phong cách tin tức", "female", true, "vieneu_onnx"),
+        HsAiVoiceOption("vieneu_trucly", "Trúc Ly (Miền Bắc)", "Nữ miền Bắc - VieNeu - Phong cách tự nhiên", "female", true, "vieneu_onnx"),
+        HsAiVoiceOption("gemini_aoede", "Aoede (Gemini Song ngữ)", "Nữ dịu dàng, truyền cảm - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "female", true, "gemini_tts"),
+        HsAiVoiceOption("gemini_kore", "Kore (Gemini Song ngữ)", "Nữ sáng rõ, tự nhiên - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "female", true, "gemini_tts"),
+        HsAiVoiceOption("gemini_charon", "Charon (Gemini Song ngữ)", "Nam trầm ấm, kể chuyện - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "male", true, "gemini_tts"),
+        HsAiVoiceOption("gemini_puck", "Puck (Gemini Song ngữ)", "Nam trẻ trung, sôi nổi - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "male", true, "gemini_tts"),
+        HsAiVoiceOption("gemini_fenrir", "Fenrir (Gemini Song ngữ)", "Nam mạnh mẽ, phim hành động - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "male", true, "gemini_tts"),
+        HsAiVoiceOption("gcloud_chirp_aoede", "Chirp3 Aoede (Google Cloud)", "Nữ Chirp3-HD - Song ngữ Việt-Anh tự nhiên", "female", true, "google_cloud_tts"),
+        HsAiVoiceOption("gcloud_chirp_charon", "Chirp3 Charon (Google Cloud)", "Nam Chirp3-HD - Trầm ấm, thuyết minh phim Việt-Anh", "male", true, "google_cloud_tts"),
+        HsAiVoiceOption("gcloud_neural2_d", "Neural2 Nam (Google Cloud)", "Nam Neural2 - Rõ chữ, tốc độ cao", "male", true, "google_cloud_tts"),
+        HsAiVoiceOption("clone_c2fbbcdf", "Khang", "Giọng Nam Clone mặc định", "male", false, "local_gpu_f5"),
+        HsAiVoiceOption("clone_f1de6509", "Miu", "Giọng Nữ Clone mặc định", "female", false, "local_gpu_f5"),
     )
 
-    fun withAutoMulti(serverVoices: List<HsAiVoiceOption>): List<HsAiVoiceOption> {
-        val out = mutableListOf(builtinList.first())
-        serverVoices.forEach { v ->
-            if (v.id.isNotBlank() && out.none { it.id == v.id }) {
-                out += v
-            }
+    fun sanitizeVoiceId(voiceId: String?): String {
+        val clean = voiceId?.trim().orEmpty()
+        if (clean.isEmpty() || clean.equals("auto_multi", ignoreCase = true)) {
+            return HsAiDubPreferences.DEFAULT_VOICE_ID
         }
-        return out
+        return clean
     }
 }
-

@@ -208,17 +208,21 @@ class HsAiDubUnitTest {
         assertFalse(defaults.dubEnabled)
         assertFalse(defaults.subVisible)
         assertFalse(defaults.isActive)
-        assertTrue(defaults.keepBgmSfx)
-        assertEquals(25, defaults.originalVolumePercent)
+        assertTrue(defaults.duckingEnabled)
+        assertEquals(60, defaults.originalVolumePercent)
+        assertEquals(HsAiEmotionMode.OFF, defaults.emotionMode)
+        assertEquals("piper_ngochuyen", HsAiDefaultVoices.sanitizeVoiceId("auto_multi"))
+        assertTrue(HsAiDefaultVoices.builtinList.none { it.id == "auto_multi" })
 
         val custom = HsAiMovieSettings(
             dubEnabled = true,
             subVisible = true,
-            keepBgmSfx = true,
-            originalVolumePercent = 18,
+            duckingEnabled = true,
+            originalVolumePercent = 35,
             neonText = false,
             maskHardsubBox = false,
-            voiceId = "lily",
+            voiceId = "piper_ngocngan",
+            emotionMode = HsAiEmotionMode.FULL,
             sourceMode = HsAiSourceMode.OCR,
             selectedTrackUrl = "https://sub.example.com/vi.vtt",
             customFileUri = "content://subs/123",
@@ -230,6 +234,14 @@ class HsAiDubUnitTest {
         assertEquals(custom, decoded)
         assertTrue(decoded.isActive)
 
+        val migratedLegacy = HsAiDubPreferences.decodeMovieSettings(
+            """{"dubEnabled":true,"voiceId":"auto_multi","keepBgmSfx":false,"originalVolumePercent":40}"""
+        )
+        assertEquals("", migratedLegacy.voiceId)
+        assertFalse(migratedLegacy.duckingEnabled)
+        assertEquals(40, migratedLegacy.originalVolumePercent)
+        assertEquals(HsAiEmotionMode.OFF, migratedLegacy.emotionMode)
+
         assertEquals(
             HsAiDubPreferences.DEFAULT_SERVER_URL,
             HsAiDubPreferences.normalizeServerUrl("   "),
@@ -238,6 +250,20 @@ class HsAiDubUnitTest {
             "https://my-space.hf.space",
             HsAiDubPreferences.normalizeServerUrl("my-space.hf.space/"),
         )
+    }
+
+    @Test
+    fun textSanitizer_stripsColorfulEmojisAndPreservesVietnamese() {
+        val sample = "\uD83C\uDF99\uFE0F\uD83D\uDD25 Ngọc Huyền \u26A0\uFE0F Đã sẵn sàng \u2705"
+        assertEquals("Ngọc Huyền Đã sẵn sàng", HsAiTextSanitizer.stripEmojis(sample))
+        assertTrue(HsAiDefaultVoices.builtinList.all { v ->
+            v.label == HsAiTextSanitizer.stripEmojis(v.label) &&
+                v.description == HsAiTextSanitizer.stripEmojis(v.description)
+        })
+        val geminiVoice = HsAiDefaultVoices.builtinList.firstOrNull { it.id == "gemini_aoede" }
+        val gcloudVoice = HsAiDefaultVoices.builtinList.firstOrNull { it.id == "gcloud_chirp_aoede" }
+        assertTrue(geminiVoice != null && geminiVoice.providerBadge() == "Gemini")
+        assertTrue(gcloudVoice != null && gcloudVoice.providerBadge() == "Google Cloud")
     }
 
     private fun rmsMid(samples: ShortArray, startFrame: Int, endFrame: Int): Double {

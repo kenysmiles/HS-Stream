@@ -359,7 +359,7 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
             val ctx = pref.context
             fun currentLabel(list: List<com.lagradost.cloudstream3.hs.aidub.HsAiVoiceOption>): String {
                 val curId = HsAiDubPreferences.getDefaultVoiceId(ctx)
-                return list.firstOrNull { it.id == curId }?.label ?: curId
+                return list.firstOrNull { it.id == curId }?.formattedTitle() ?: curId
             }
             pref.summary = currentLabel(HsAiDefaultVoices.builtinList)
             pref.setOnPreferenceClickListener {
@@ -367,7 +367,7 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
                     val serverVoices = HsAiDubApiClient.getConfig(HsAiDubPreferences.getServerUrl(ctx))?.voices
                         ?: HsAiDefaultVoices.builtinList
                     activity?.runOnUiThread {
-                        val labels = serverVoices.map { it.label }
+                        val labels = serverVoices.map { it.formattedTitle() }
                         val curIdx = serverVoices.indexOfFirst { it.id == HsAiDubPreferences.getDefaultVoiceId(ctx) }.coerceAtLeast(0)
                         activity?.showBottomDialog(
                             labels,
@@ -378,7 +378,7 @@ class SettingsPlayer : BasePreferenceFragmentCompat() {
                         ) { pickedIdx ->
                             val picked = serverVoices[pickedIdx]
                             HsAiDubPreferences.setDefaultVoiceId(ctx, picked.id)
-                            pref.summary = picked.label
+                            pref.summary = picked.formattedTitle()
                         }
                     }
                 }

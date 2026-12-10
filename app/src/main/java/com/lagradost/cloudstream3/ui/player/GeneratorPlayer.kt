@@ -2755,17 +2755,15 @@ class GeneratorPlayer : FullScreenPlayer() {
                     }
                 }
 
-                override fun setVocalDucking(
-                    speechActive: Boolean,
-                    keepBgmSfx: Boolean,
+                override fun setOriginalVideoVolume(
+                    duckActive: Boolean,
                     originalVolumeFraction: Float,
                 ) {
                     if (hsEmbedController?.isActive == true) {
-                        hsEmbedController?.setAiVocalDucking(speechActive, keepBgmSfx, originalVolumeFraction)
+                        hsEmbedController?.setAiOriginalVolume(duckActive, originalVolumeFraction)
                     } else {
-                        (player as? CS3IPlayer)?.setAiVocalDucking(
-                            speechActive,
-                            keepBgmSfx,
+                        (player as? CS3IPlayer)?.setAiOriginalVolume(
+                            duckActive,
                             originalVolumeFraction,
                         )
                     }

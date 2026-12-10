@@ -9,7 +9,6 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.InputType
 import android.util.TypedValue
-import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.EditText
@@ -19,6 +18,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.player.SubtitleData
 import com.lagradost.cloudstream3.utils.SingleSelectionHelper.showDialog
@@ -54,7 +54,7 @@ object HsAiDubDialog {
 
         fun sectionHeader(title: String): TextView = TextView(context).apply {
             text = title
-            setTextColor(0xFF38BDF8.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(10), 0, dp(4))
@@ -74,8 +74,8 @@ object HsAiDubDialog {
         fun actionRow(title: String, initialValue: String, onClick: (TextView) -> Unit): TextView {
             val focusedBg = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
-                setColor(0xFF1E3A5F.toInt())
-                setStroke(dp(2), 0xFF38BDF8.toInt())
+                setColor(0xFF1F2937.toInt())
+                setStroke(dp(2), Color.WHITE)
             }
             val normalBg = GradientDrawable().apply {
                 cornerRadius = dp(8).toFloat()
@@ -104,32 +104,33 @@ object HsAiDubDialog {
         }
 
         lateinit var subToggle: CheckBox
-        lateinit var keepBgmToggle: CheckBox
+        lateinit var duckingToggle: CheckBox
         lateinit var neonToggle: CheckBox
         lateinit var maskToggle: CheckBox
 
-        val dubToggle = checkRow("🎙️ Bật Thuyết minh AI (Lưu riêng bộ phim này)", working.dubEnabled) { checked ->
+        val dubToggle = checkRow("Bật Thuyết minh AI (Lưu riêng bộ phim này)", working.dubEnabled) { checked ->
             working = working.copy(
                 dubEnabled = checked,
                 subVisible = if (checked && !working.subVisible) true else working.subVisible,
             )
             if (checked && !subToggle.isChecked) subToggle.isChecked = true
         }
-        subToggle = checkRow("📝 Hiển thị Phụ đề Vietsub AI", working.subVisible) { checked ->
+        subToggle = checkRow("Hiển thị Phụ đề Vietsub AI", working.subVisible) { checked ->
             working = working.copy(subVisible = checked)
         }
-        keepBgmToggle = checkRow("🎵 Giữ nhạc nền & SFX (Giảm riêng giọng gốc)", working.keepBgmSfx) { checked ->
-            working = working.copy(keepBgmSfx = checked)
+        duckingToggle = checkRow("Hạ âm lượng video gốc khi thuyết minh", working.duckingEnabled) { checked ->
+            working = working.copy(duckingEnabled = checked)
+            controller.previewOriginalVolume(checked, working.originalVolumePercent)
         }
-        neonToggle = checkRow("✨ Chữ phụ đề sáng Neon nổi bật", working.neonText) { checked ->
+        neonToggle = checkRow("Chữ phụ đề sáng Neon nổi bật", working.neonText) { checked ->
             working = working.copy(neonText = checked)
         }
-        maskToggle = checkRow("⬛ Hộp đen che chữ sub cũ trên phim", working.maskHardsubBox) { checked ->
+        maskToggle = checkRow("Hộp đen che chữ sub cũ trên phim", working.maskHardsubBox) { checked ->
             working = working.copy(maskHardsubBox = checked)
         }
 
         val volLabel = TextView(context).apply {
-            text = "🔉 Âm lượng giọng nhân vật gốc khi đọc: ${working.originalVolumePercent}%"
+            text = "Âm lượng video gốc khi thuyết minh: ${working.originalVolumePercent}%"
             setTextColor(0xFFD1D5DB.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             setPadding(0, dp(8), 0, dp(4))
@@ -139,8 +140,12 @@ object HsAiDubDialog {
             progress = working.originalVolumePercent
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    working = working.copy(originalVolumePercent = progress)
-                    volLabel.text = "🔉 Âm lượng giọng nhân vật gốc khi đọc: $progress%"
+                    val snapped = ((progress + 2) / 5) * 5
+                    working = working.copy(originalVolumePercent = snapped.coerceIn(0, 100))
+                    volLabel.text = "Âm lượng video gốc khi thuyết minh: ${working.originalVolumePercent}%"
+                    if (fromUser) {
+                        controller.previewOriginalVolume(working.duckingEnabled, working.originalVolumePercent)
+                    }
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
                 override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
@@ -148,16 +153,32 @@ object HsAiDubDialog {
         }
 
         val voices = controller.getVoiceChoices()
-        val currentVoiceLabel = voices.firstOrNull { it.id == (working.voiceId.ifBlank { HsAiDubPreferences.getDefaultVoiceId(context) }) }?.label
-            ?: "Đa giọng Nam & Nữ"
-        val voiceRow = actionRow("🗣️ Giọng đọc", currentVoiceLabel) { row ->
-            val labels = voices.map { it.label }
-            val activeId = working.voiceId.ifBlank { HsAiDubPreferences.getDefaultVoiceId(context) }
-            val curIdx = voices.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+        val activeVoiceId = HsAiDefaultVoices.sanitizeVoiceId(
+            working.voiceId.ifBlank { HsAiDubPreferences.getDefaultVoiceId(context) }
+        )
+        val currentVoiceLabel = voices.firstOrNull { it.id == activeVoiceId }?.formattedTitle()
+            ?: "Ngọc Huyền Pro (Siêu tốc) (Piper)"
+        val voiceRow = actionRow("Giọng đọc", currentVoiceLabel) { row ->
+            val labels = voices.map { it.formattedTitle() }
+            val curId = HsAiDefaultVoices.sanitizeVoiceId(
+                working.voiceId.ifBlank { HsAiDubPreferences.getDefaultVoiceId(context) }
+            )
+            val curIdx = voices.indexOfFirst { it.id == curId }.coerceAtLeast(0)
             act?.showDialog(labels, curIdx, "Chọn giọng thuyết minh AI", true, {}) { idx ->
                 val picked = voices[idx]
                 working = working.copy(voiceId = picked.id)
-                row.text = "🗣️ Giọng đọc: ${picked.label}"
+                row.text = "Giọng đọc: ${picked.formattedTitle()}"
+            }
+        }
+
+        val emotionRow = actionRow("Biểu cảm giọng đọc", working.emotionMode.label) { row ->
+            val modes = HsAiEmotionMode.entries
+            val modeLabels = modes.map { it.label }
+            val curIdx = modes.indexOf(working.emotionMode).coerceAtLeast(0)
+            act?.showDialog(modeLabels, curIdx, "Biểu cảm giọng đọc", true, {}) { idx ->
+                val picked = modes[idx]
+                working = working.copy(emotionMode = picked)
+                row.text = "Biểu cảm giọng đọc: ${picked.label}"
             }
         }
 
@@ -167,7 +188,7 @@ object HsAiDubDialog {
             else -> s.sourceMode.label
         }
 
-        val sourceRow = actionRow("📥 Nguồn quét dịch", formatSourceSummary(working)) { row ->
+        val sourceRow = actionRow("Nguồn quét dịch", formatSourceSummary(working)) { row ->
             val modes = HsAiSourceMode.entries
             val modeLabels = modes.map { it.label }
             val curIdx = modes.indexOf(working.sourceMode).coerceAtLeast(0)
@@ -188,20 +209,20 @@ object HsAiDubDialog {
                             act.showDialog(trackNames, tIdx, "Chọn track phụ đề muốn dịch", true, {}) { trackIdx ->
                                 val sub = availableSubtitles[trackIdx]
                                 working = working.copy(sourceMode = HsAiSourceMode.SUB, selectedTrackUrl = sub.url)
-                                row.text = "📥 Nguồn quét dịch: ${formatSourceSummary(working)}"
+                                row.text = "Nguồn quét dịch: ${formatSourceSummary(working)}"
                             }
                         }
                     }
                     else -> {
                         working = working.copy(sourceMode = picked)
-                        row.text = "📥 Nguồn quét dịch: ${formatSourceSummary(working)}"
+                        row.text = "Nguồn quét dịch: ${formatSourceSummary(working)}"
                     }
                 }
             }
         }
 
         val pickFileBtn = actionRow(
-            "📂 Nạp file phụ đề từ máy (.srt / .vtt / .ass)",
+            "Nạp file phụ đề từ máy (.srt / .vtt / .ass)",
             working.customFileName.ifBlank { "Bấm để chọn file" },
         ) {
             working = working.copy(sourceMode = HsAiSourceMode.FILE)
@@ -210,7 +231,7 @@ object HsAiDubDialog {
         }
 
         val delayRow = actionRow(
-            "⏱️ Tinh chỉnh đồng bộ (Khớp miệng)",
+            "Tinh chỉnh đồng bộ (Khớp miệng)",
             "${if (working.syncDelayMs >= 0) "+" else ""}${working.syncDelayMs / 1000.0}s",
         ) { row ->
             val presets = listOf(-2000L, -1000L, -500L, -250L, 0L, 250L, 500L, 1000L, 2000L)
@@ -218,11 +239,11 @@ object HsAiDubDialog {
             val idx = presets.indexOfFirst { it == working.syncDelayMs }.let { if (it >= 0) it else 4 }
             act?.showDialog(labels, idx, "Độ trễ giọng đọc & phụ đề", true, {}) { pickedIdx ->
                 working = working.copy(syncDelayMs = presets[pickedIdx])
-                row.text = "⏱️ Tinh chỉnh đồng bộ: ${labels[pickedIdx]}"
+                row.text = "Tinh chỉnh đồng bộ: ${labels[pickedIdx]}"
             }
         }
 
-        val serverRow = actionRow("🌐 Server Hugging Face", HsAiDubPreferences.getServerUrl(context)) { row ->
+        val serverRow = actionRow("Server Hugging Face", HsAiDubPreferences.getServerUrl(context)) { row ->
             val input = EditText(context).apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
                 setText(HsAiDubPreferences.getServerUrl(context))
@@ -234,7 +255,7 @@ object HsAiDubDialog {
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.ok) { _, _ ->
                     HsAiDubPreferences.setServerUrl(context, input.text?.toString().orEmpty())
-                    row.text = "🌐 Server Hugging Face: ${HsAiDubPreferences.getServerUrl(context)}"
+                    row.text = "Server Hugging Face: ${HsAiDubPreferences.getServerUrl(context)}"
                     controller.prefetchConfigAsync()
                 }
                 .show()
@@ -243,7 +264,7 @@ object HsAiDubDialog {
         content.addView(sectionHeader("CHẾ ĐỘ PHÁT"))
         content.addView(dubToggle)
         content.addView(subToggle)
-        content.addView(keepBgmToggle)
+        content.addView(duckingToggle)
         content.addView(volLabel)
         content.addView(volSeek)
 
@@ -253,15 +274,21 @@ object HsAiDubDialog {
 
         content.addView(sectionHeader("GIỌNG ĐỌC & NGUỒN DỊCH"))
         content.addView(voiceRow)
+        content.addView(emotionRow)
         content.addView(sourceRow)
         content.addView(pickFileBtn)
         content.addView(delayRow)
         content.addView(serverRow)
 
+        val dialogIcon = ContextCompat.getDrawable(context, R.drawable.ic_hs_ai_dub_24)?.mutate()?.apply {
+            setTint(Color.WHITE)
+        }
+
         val dialog = AlertDialog.Builder(context)
-            .setTitle("✨ Suri AI Dịch & Lồng Tiếng")
+            .setTitle("Suri AI Dịch & Lồng Tiếng")
+            .apply { if (dialogIcon != null) setIcon(dialogIcon) }
             .setView(rootScroll)
-            .setNeutralButton("🔄 Quét lại") { _, _ ->
+            .setNeutralButton("Quét lại") { _, _ ->
                 val enabledWorking = working.copy(
                     dubEnabled = true,
                     subVisible = if (!working.subVisible && !working.dubEnabled) true else working.subVisible,
@@ -274,9 +301,12 @@ object HsAiDubDialog {
             }
             .create()
 
-        dialog.setOnDismissListener { onDismissed() }
+        dialog.setOnDismissListener {
+            val saved = controller.movieSettings
+            controller.previewOriginalVolume(saved.duckingEnabled, saved.originalVolumePercent)
+            onDismissed()
+        }
         dialog.show()
         return dialog
     }
 }
-

@@ -36,7 +36,9 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
+import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.hs.providers.HsEmbedPlayback
 import com.lagradost.cloudstream3.mvvm.logError
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
@@ -233,7 +235,7 @@ class HsEmbedPlayerController(
             isVisible = visible
         }
         floatingSkipButton?.apply {
-            text = "$label ⏭"
+            text = label
             isVisible = isActive && floatingIntroVisible && topBar?.isVisible != true
         }
     }
@@ -269,9 +271,9 @@ class HsEmbedPlayerController(
         )
     }
 
-    fun setAiVocalDucking(speechActive: Boolean, keepBgmSfx: Boolean, originalVolFraction: Float) {
+    fun setAiOriginalVolume(duckActive: Boolean, originalVolFraction: Float) {
         if (!isActive) return
-        val vol = if (speechActive) originalVolFraction.coerceIn(0f, 1f) else 1.0f
+        val vol = if (duckActive) originalVolFraction.coerceIn(0f, 1f) else 1.0f
         evaluateOnVideo(
             """
             (function(){
@@ -280,28 +282,7 @@ class HsEmbedPlayerController(
                 var v = (jw && jw.querySelector('.jw-media video')) || document.querySelector('video');
                 if (!v) return;
                 try {
-                    if (${if (keepBgmSfx && speechActive) "true" else "false"} && window.AudioContext && !v.__hsDuckInit) {
-                        v.__hsDuckInit = true;
-                        var AC = window.AudioContext || window.webkitAudioContext;
-                        var ctx = new AC();
-                        var src = ctx.createMediaElementSource(v);
-                        var notch = ctx.createBiquadFilter();
-                        notch.type = 'peaking';
-                        notch.frequency.value = 1100;
-                        notch.Q.value = 0.7;
-                        notch.gain.value = 0;
-                        src.connect(notch);
-                        notch.connect(ctx.destination);
-                        v.__hsDuckCtx = ctx;
-                        v.__hsDuckNotch = notch;
-                    }
-                    if (v.__hsDuckNotch && v.__hsDuckCtx) {
-                        if (v.__hsDuckCtx.state === 'suspended') v.__hsDuckCtx.resume().catch(function(){});
-                        v.__hsDuckNotch.gain.value = ${if (speechActive && keepBgmSfx) "-16.0" else "0.0"};
-                    }
-                } catch (_) {}
-                try {
-                    v.volume = ${if (keepBgmSfx) maxOf(vol, 0.45f) else vol};
+                    if (v.muted !== true) v.volume = $vol;
                 } catch (_) {}
             })();
             """.trimIndent(),
@@ -309,7 +290,7 @@ class HsEmbedPlayerController(
     }
 
     fun updateAiDubActiveState(dubActive: Boolean) {
-        aiDubButton?.text = if (dubActive) "🎙️ AI: BẬT" else "🎙️ AI Lồng tiếng"
+        aiDubButton?.text = if (dubActive) "AI: BẬT" else "AI Lồng tiếng"
     }
 
     suspend fun fetchTextInWebView(url: String): String? =
@@ -743,7 +724,7 @@ class HsEmbedPlayerController(
             }
         }
 
-        val createdFloatingSkipButton = createPillButton(ctx, "Bỏ qua mở đầu ⏭", focusable = true).apply {
+        val createdFloatingSkipButton = createPillButton(ctx, "Bỏ qua mở đầu", focusable = true).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -848,7 +829,16 @@ class HsEmbedPlayerController(
                     callbacks.onSelectEpisode()
                 }
             }
-            val aiBtn = createPillButton(ctx, "🎙️ AI Lồng tiếng").apply {
+            val aiBtn = createPillButton(ctx, "AI Lồng tiếng").apply {
+                val micIcon = ContextCompat.getDrawable(ctx, R.drawable.ic_hs_ai_dub_24)?.mutate()?.apply {
+                    setTint(Color.WHITE)
+                    val iconPx = dp(ctx, 16)
+                    setBounds(0, 0, iconPx, iconPx)
+                }
+                if (micIcon != null) {
+                    setCompoundDrawablesRelative(micIcon, null, null, null)
+                    compoundDrawablePadding = dp(ctx, 6)
+                }
                 setOnClickListener {
                     scheduleTopBarAutoHide()
                     callbacks.onOpenAiDubSettings()

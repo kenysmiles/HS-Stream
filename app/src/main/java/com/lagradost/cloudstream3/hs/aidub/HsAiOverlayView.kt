@@ -12,7 +12,9 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
+import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
@@ -44,8 +46,8 @@ class HsAiOverlayView @JvmOverloads constructor(
     private val statusPillDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dp(18).toFloat()
-        setColor(0xDC0F172A.toInt())
-        setStroke(dp(1), 0xAA38BDF8.toInt())
+        setColor(0xDC111827.toInt())
+        setStroke(dp(1), 0x88FFFFFF.toInt())
     }
 
     private val hideStatusRunnable = Runnable {
@@ -65,6 +67,15 @@ class HsAiOverlayView @JvmOverloads constructor(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isTv) 14f else 12.5f)
             setTypeface(typeface, Typeface.BOLD)
             setPadding(dp(14), dp(7), dp(14), dp(7))
+            val statusIcon = ContextCompat.getDrawable(context, R.drawable.ic_hs_ai_dub_24)?.mutate()?.apply {
+                setTint(Color.WHITE)
+                val iconPx = dp(if (isTv) 18 else 15)
+                setBounds(0, 0, iconPx, iconPx)
+            }
+            if (statusIcon != null) {
+                setCompoundDrawablesRelative(statusIcon, null, null, null)
+                compoundDrawablePadding = dp(7)
+            }
             isVisible = false
             layoutParams = LayoutParams(
                 LayoutParams.WRAP_CONTENT,

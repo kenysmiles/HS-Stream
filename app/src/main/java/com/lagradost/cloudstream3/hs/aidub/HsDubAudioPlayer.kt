@@ -85,7 +85,7 @@ class HsDubAudioPlayer(
         val maxWindowEnd = nextCueStartSec?.let { minOf(cue.endSec + 1.0, it - 0.05) } ?: (cue.endSec + 1.1)
         val availSec = maxOf(0.55, maxWindowEnd - currentVideoSec)
         val fitRate = if (clipDurSec > 0.1) {
-            (clipDurSec / availSec).toFloat().coerceIn(1.0f, 1.28f)
+            (clipDurSec / availSec).toFloat().coerceIn(1.0f, 1.30f)
         } else {
             1.0f
         }
@@ -141,7 +141,7 @@ class HsDubAudioPlayer(
         onSpeechStateChanged(speaking)
     }
 
-    private fun probeAudioDurationSec(file: File): Double {
+    internal fun probeAudioDurationSec(file: File): Double {
         val path = file.absolutePath
         clipDurationMsCache[path]?.let { return it / 1000.0 }
         val durMs = runCatching {

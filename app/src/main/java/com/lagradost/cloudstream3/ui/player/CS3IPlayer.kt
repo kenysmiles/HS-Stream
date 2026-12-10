@@ -176,20 +176,13 @@ class CS3IPlayer : IPlayer {
     private val subtitleHelper = PlayerSubtitleHelper()
     private val vocalDuckingProcessor = HsVocalDuckingAudioProcessor()
 
-    fun setAiVocalDucking(
-        speechActive: Boolean,
-        keepBgmSfx: Boolean,
+    fun setAiOriginalVolume(
+        duckActive: Boolean,
         originalVolumeFraction: Float,
     ) {
         val clamped = originalVolumeFraction.coerceIn(0f, 1f)
-        vocalDuckingProcessor.updateControl(speechActive, keepBgmSfx, clamped)
-        exoPlayer?.let { exo ->
-            exo.volume = if (speechActive && !vocalDuckingProcessor.isPcmDspActive()) {
-                clamped
-            } else {
-                1.0f
-            }
-        }
+        vocalDuckingProcessor.resetControlState()
+        exoPlayer?.volume = if (duckActive) clamped else 1.0f
     }
 
     fun resetAiVocalDucking() {

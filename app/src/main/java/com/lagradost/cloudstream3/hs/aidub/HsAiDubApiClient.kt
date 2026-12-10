@@ -39,23 +39,30 @@ object HsAiDubApiClient {
             for (i in 0 until rawVoices.length()) {
                 val item = rawVoices.optJSONObject(i) ?: continue
                 val id = item.optString("id").trim()
-                if (id.isEmpty()) continue
+                if (id.isEmpty() || id.equals("auto_multi", ignoreCase = true)) continue
+                val cleanLabel = HsAiTextSanitizer.stripEmojis(item.optString("label")).ifBlank { id }
+                val cleanDesc = HsAiTextSanitizer.stripEmojis(item.optString("description"))
                 add(
                     HsAiVoiceOption(
                         id = id,
-                        label = item.optString("label").ifBlank { id },
-                        description = item.optString("description"),
+                        label = cleanLabel,
+                        description = cleanDesc,
                         gender = item.optString("gender"),
                         isBuiltin = item.optBoolean("isBuiltin", false),
+                        provider = item.optString("provider"),
                     )
                 )
             }
         }
-        val multi = json.optJSONObject("multiVoice")
+        val defaultsObj = json.optJSONObject("defaults")
+        val bufferObj = json.optJSONObject("buffer")
+        val defaultVoice = HsAiDefaultVoices.sanitizeVoiceId(defaultsObj?.optString("selectedVoice"))
+        val resolvedVoices = parsedVoices.ifEmpty { HsAiDefaultVoices.builtinList }
         HsAiHubConfig(
-            voices = HsAiDefaultVoices.withAutoMulti(parsedVoices),
-            multiMaleVoice = multi?.optString("maleVoice").orEmpty(),
-            multiFemaleVoice = multi?.optString("femaleVoice").orEmpty(),
+            voices = resolvedVoices,
+            defaultVoiceId = defaultVoice,
+            bufferTargetSeconds = bufferObj?.optDouble("targetSeconds", 120.0)?.coerceIn(15.0, 900.0) ?: 120.0,
+            bufferResumeSeconds = bufferObj?.optDouble("resumeSeconds", 12.0)?.coerceIn(1.0, 120.0) ?: 12.0,
         )
     }
 
@@ -86,21 +93,21 @@ object HsAiDubApiClient {
         token: String,
         fromSec: Double,
         voiceId: String,
-        maleVoice: String,
-        femaleVoice: String,
+        emotionMode: String = HsAiEmotionMode.OFF.wireValue,
         targetSeconds: Double,
         includeAudio: Boolean,
         priority: Int,
     ): HsAiSegmentsResponse? = withContext(Dispatchers.IO) {
+        val safeVoice = HsAiDefaultVoices.sanitizeVoiceId(voiceId)
+        val safeEmotionMode = HsAiEmotionMode.fromWire(emotionMode).wireValue
         val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
         val url = buildString {
             append(base)
             append("/api/watch/sessions/").append(sessionId.urlEncode()).append("/segments")
             append("?from=").append(fromSec)
             append("&fromTime=").append(fromSec)
-            append("&voice=").append(voiceId.urlEncode())
-            if (maleVoice.isNotBlank()) append("&maleVoice=").append(maleVoice.urlEncode())
-            if (femaleVoice.isNotBlank()) append("&femaleVoice=").append(femaleVoice.urlEncode())
+            append("&voice=").append(safeVoice.urlEncode())
+            append("&emotionMode=").append(safeEmotionMode.urlEncode())
             append("&targetSeconds=").append(targetSeconds)
             append("&includeAudio=").append(includeAudio)
             append("&priority=").append(priority)
@@ -122,7 +129,7 @@ object HsAiDubApiClient {
                 textOrig = obj.optString("textOrig"),
                 speakerGender = obj.optString("speakerGender", "male"),
                 emotion = obj.optString("emotion", "neutral"),
-                voiceId = obj.optString("voiceId", voiceId),
+                voiceId = obj.optString("voiceId", safeVoice),
                 audioReady = obj.optBoolean("audioReady", false),
                 audioUrl = obj.optString("audioUrl").takeIf { it.isNotBlank() && it != "null" },
                 silentCue = obj.optBoolean("silentCue", false),
@@ -142,8 +149,8 @@ object HsAiDubApiClient {
             retryAfterMs = json.optLong("retryAfterMs", 750L).coerceIn(300L, 4000L),
             stage = json.optString("stage"),
             progress = json.optInt("progress", 0),
-            stageText = json.optString("stageText"),
-            preparationError = json.optString("preparationError"),
+            stageText = HsAiTextSanitizer.stripEmojis(json.optString("stageText")),
+            preparationError = HsAiTextSanitizer.stripEmojis(json.optString("preparationError")),
             preparationErrorCode = json.optString("preparationErrorCode"),
             hlsRelay = parseHlsRelay(json.optJSONObject("hlsRelay")),
             audioRelay = parseAudioRelay(json.optJSONObject("audioRelay")),
@@ -262,7 +269,7 @@ object HsAiDubApiClient {
         val cacheDir = HsAiDubPreferences.audioCacheDir(context)
         val ext = resolvedUrl.substringBefore('?').substringAfterLast('.', "mp3")
             .lowercase()
-            .takeIf { it in setOf("mp3", "wav", "ogg", "m4a", "webm") } ?: "mp3"
+            .takeIf { it in setOf("mp3", "opus", "wav", "ogg", "m4a", "webm") } ?: "mp3"
         val outFile = File(cacheDir, "${sha256Hex(resolvedUrl)}.$ext")
         if (outFile.isFile && outFile.length() > 128L) {
             outFile.setLastModified(System.currentTimeMillis())

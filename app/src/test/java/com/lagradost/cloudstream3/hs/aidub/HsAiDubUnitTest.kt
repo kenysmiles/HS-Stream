@@ -211,7 +211,7 @@ class HsAiDubUnitTest {
         assertTrue(defaults.duckingEnabled)
         assertEquals(60, defaults.originalVolumePercent)
         assertEquals(HsAiEmotionMode.OFF, defaults.emotionMode)
-        assertEquals("piper_ngochuyen", HsAiDefaultVoices.sanitizeVoiceId("auto_multi"))
+        assertEquals("vieneu_thucdoan", HsAiDefaultVoices.sanitizeVoiceId("auto_multi"))
         assertTrue(HsAiDefaultVoices.builtinList.none { it.id == "auto_multi" })
 
         val custom = HsAiMovieSettings(

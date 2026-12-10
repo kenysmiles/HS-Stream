@@ -189,10 +189,10 @@ data class HsAiSegmentsResponse(
 
 object HsAiDefaultVoices {
     val builtinList = listOf(
-        HsAiVoiceOption("piper_ngochuyen", "Ngọc Huyền Pro (Siêu tốc)", "Nữ - Piper - Nhẹ nhàng, review phim & đọc truyện (Mặc định)", "female", true, "piper_onnx"),
+        HsAiVoiceOption("vieneu_thucdoan", "Thục Đoan (Miền Nam)", "Nữ miền Nam - VieNeu - Kể chuyện truyền cảm (Mặc định)", "female", true, "vieneu_onnx"),
+        HsAiVoiceOption("piper_ngochuyen", "Ngọc Huyền Pro (Siêu tốc)", "Nữ - Piper - Nhẹ nhàng, review phim & đọc truyện", "female", true, "piper_onnx"),
         HsAiVoiceOption("ngochuyen", "Ngọc Huyền", "Nữ dịu dàng, truyền cảm (Edge TTS)", "female", true, "edge_tts"),
         HsAiVoiceOption("anhkhoi", "Anh Khôi", "Nam miền Bắc - Sáng rõ, trẻ trung", "male", true, "edge_tts"),
-        HsAiVoiceOption("vieneu_thucdoan", "Thục Đoan (Miền Nam)", "Nữ miền Nam - VieNeu - Kể chuyện truyền cảm", "female", true, "vieneu_onnx"),
         HsAiVoiceOption("piper_ngocngan", "Nguyễn Ngọc Ngạn (Siêu tốc)", "Nam - Piper - Đọc truyện kinh dị, kể chuyện truyền cảm", "male", true, "piper_onnx"),
         HsAiVoiceOption("piper_minhkhang", "Minh Khang (Siêu tốc)", "Nam - Piper - Tự nhiên, thuyết minh phim tài liệu", "male", true, "piper_onnx"),
         HsAiVoiceOption("piper_manhdung", "Mạnh Dũng (Siêu tốc)", "Nam - Piper - Mạnh mẽ, phim hành động & kiếm hiệp", "male", true, "piper_onnx"),

@@ -13,7 +13,7 @@ object HsAiDubPreferences {
     private const val AUDIO_CACHE_DIR = "hs_ai_dub_audio"
 
     const val DEFAULT_SERVER_URL = "https://kenysmiles-hstranslator-narration.hf.space"
-    const val DEFAULT_VOICE_ID = "piper_ngochuyen"
+    const val DEFAULT_VOICE_ID = "vieneu_thucdoan"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

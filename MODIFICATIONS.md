@@ -2,6 +2,11 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.6
+
+- tích hợp Dịch & Lồng tiếng AI (`HsAiDub`) trực tiếp vào trình phát ExoPlayer và WebView NGUONC: hỗ trợ chọn nguồn dịch (Sub/File/Âm thanh/OCR), giảm âm lượng giọng gốc thông minh (mặc định 60%), chữ phụ đề sáng Neon và lưu cài đặt riêng theo từng phim;
+- hỗ trợ đầy đủ hệ thống giọng đọc mới gồm VieNeu, Piper, Edge TTS, Gemini 2.5 Flash TTS (song ngữ Việt-Anh) và Google Cloud TTS (`Chirp3-HD` / `Neural2`), đặt giọng mặc định là **Thục Đoan (`vieneu_thucdoan`)**, tắt biểu cảm mặc định và đồng bộ giao diện icon đơn sắc gọn gàng.
+
 ## 2.0.5
 
 - khôi phục đầy đủ các nguồn chất lượng cao YANHH3D (`4K`, `4K-`, `1080`, `1080-`) sau khi player `streamrpt2.site` chuyển sang nhúng link qua thuộc tính `data-stream` và endpoint `/stream`.

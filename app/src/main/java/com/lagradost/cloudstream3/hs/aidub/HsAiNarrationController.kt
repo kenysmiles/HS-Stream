@@ -310,7 +310,7 @@ class HsAiNarrationController(
                                 hlsPlaylistUrl = resolved.playlistUrl
                                 hlsPlaylistText = resolved.playlistText
                                 resolvedVideoUrl = resolved.playlistUrl
-                                forceClientHlsRelay = true
+                                forceClientHlsRelay = host.isWebViewMode()
                             }
                         }
                     }
@@ -328,7 +328,7 @@ class HsAiNarrationController(
                                 hlsPlaylistUrl = resolved.playlistUrl
                                 hlsPlaylistText = resolved.playlistText
                                 resolvedVideoUrl = resolved.playlistUrl
-                                forceClientHlsRelay = true
+                                forceClientHlsRelay = host.isWebViewMode()
                             }
                         }
                     }
@@ -356,7 +356,7 @@ class HsAiNarrationController(
                                 hlsPlaylistUrl = resolved.playlistUrl
                                 hlsPlaylistText = resolved.playlistText
                                 resolvedVideoUrl = resolved.playlistUrl
-                                forceClientHlsRelay = true
+                                forceClientHlsRelay = host.isWebViewMode()
                             }
                         } else {
                             enableAsr = true
@@ -572,6 +572,8 @@ class HsAiNarrationController(
                     )
                     if (nextRelay != null) {
                         pumpHlsRelayAsync(activeSession, nextRelay, targetGen)
+                    } else {
+                        uploadedBatchKeys.remove(batch.batchKey)
                     }
                 }
             }
@@ -632,7 +634,7 @@ class HsAiNarrationController(
 
     private fun prefetchUpcomingAudio(incoming: List<HsAiSubtitleCue>, currentSec: Double, targetGen: Int) {
         val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
-        val maxPrefetch = if (BuildConfig.Q10_LITE) 6 else 10
+        val maxPrefetch = if (BuildConfig.Q10_LITE) 8 else 20
         val upcoming = incoming.filter {
             it.endSec > currentSec - 0.5 &&
                 it.audioReady &&
@@ -661,8 +663,8 @@ class HsAiNarrationController(
         if (incoming.isEmpty()) return
         for (nc in incoming) {
             val existingIdx = cues.indexOfFirst {
-                it.index == nc.index ||
-                    (kotlin.math.abs(it.startSec - nc.startSec) < 0.15 && kotlin.math.abs(it.endSec - nc.endSec) < 0.35)
+                kotlin.math.abs(it.startSec - nc.startSec) < 0.25 &&
+                    kotlin.math.abs(it.endSec - nc.endSec) < 0.45
             }
             if (existingIdx >= 0) {
                 cues[existingIdx] = nc
@@ -779,6 +781,18 @@ class HsAiNarrationController(
         applyConfiguredOriginalVolume()
 
         if (dubAudioPlayer.isSpeaking()) return
+
+        if (session != null && cues.any {
+                it.endSec > effectiveSec - 0.5 &&
+                    it.startSec <= effectiveSec + 18.0 &&
+                    it.audioReady &&
+                    !it.silentCue &&
+                    !it.audioUrl.isNullOrBlank() &&
+                    !audioFilesByKey.containsKey(audioCacheKey(it)) &&
+                    !downloadingAudioKeys.contains(audioCacheKey(it))
+            }) {
+            prefetchUpcomingAudio(cues, effectiveSec, generation)
+        }
 
         val canPreShift = true
         val dueCues = ArrayList<Pair<Int, HsAiSubtitleCue>>()
@@ -988,7 +1002,7 @@ class HsAiNarrationController(
         "${cue.startSec}:${cue.endSec}"
 
     private fun audioCacheKey(cue: HsAiSubtitleCue): String =
-        "${cue.index}:${cue.voiceId}:${movieSettings.emotionMode.wireValue}:${cue.audioUrl.orEmpty()}"
+        "${cue.voiceId}:${movieSettings.emotionMode.wireValue}:${cue.audioUrl.orEmpty()}"
 
     private fun String.isM3u8Url(): Boolean {
         val clean = substringBefore('?').substringBefore('#').lowercase()

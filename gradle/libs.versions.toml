@@ -67,8 +67,8 @@ minSdk = "23"
 compileSdk = "36"
 targetSdk = "36"
 
-versionCode = "13"
-versionName = "2.0.6"
+versionCode = "14"
+versionName = "2.0.7"
 
 [libraries]
 activity-ktx = { module = "androidx.activity:activity-ktx", version.ref = "activityKtx" }

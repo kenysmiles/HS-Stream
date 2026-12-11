@@ -24,9 +24,25 @@ object HsAiDubApiClient {
 
     private val apiClient by lazy {
         app.baseClient.newBuilder()
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 24
+                maxRequestsPerHost = 12
+            })
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val relayUploadClient by lazy {
+        app.baseClient.newBuilder()
+            .dispatcher(okhttp3.Dispatcher().apply {
+                maxRequests = 8
+                maxRequestsPerHost = 4
+            })
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
             .build()
     }
 
@@ -348,7 +364,7 @@ object HsAiDubApiClient {
             if (sessionToken.isNotBlank()) {
                 builder.header("X-Session-Token", sessionToken)
             }
-            apiClient.newCall(builder.build()).execute().use { resp ->
+            relayUploadClient.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 resp.body.string()
             }

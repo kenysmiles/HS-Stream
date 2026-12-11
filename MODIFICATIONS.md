@@ -2,6 +2,11 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.7
+
+- khắc phục triệt để tình trạng thuyết minh AI bị ngưng giữa chừng rồi đọc lại: cho phép luồng ExoPlayer (KKPHIM/YANHH3D) tải phân đoạn trực tiếp trên server Hugging Face thay vì ép điện thoại upload ngược lên, chỉ giữ relay trên trình duyệt NGUONC hoặc khi CDN chặn IP;
+- tách riêng hàng đợi upload HLS (`relayUploadClient`), tự động thử lại khi upload lỗi, thu nhỏ batch relay xuống 14 giây để tránh quá tải mạng di động, đồng thời khớp phụ đề & cache âm thanh theo mốc thời gian ổn định.
+
 ## 2.0.6
 
 - tích hợp Dịch & Lồng tiếng AI (`HsAiDub`) trực tiếp vào trình phát ExoPlayer và WebView NGUONC: hỗ trợ chọn nguồn dịch (Sub/File/Âm thanh/OCR), giảm âm lượng giọng gốc thông minh (mặc định 60%), chữ phụ đề sáng Neon và lưu cài đặt riêng theo từng phim;

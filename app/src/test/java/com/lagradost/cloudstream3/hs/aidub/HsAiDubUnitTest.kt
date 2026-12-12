@@ -260,10 +260,9 @@ class HsAiDubUnitTest {
             v.label == HsAiTextSanitizer.stripEmojis(v.label) &&
                 v.description == HsAiTextSanitizer.stripEmojis(v.description)
         })
-        val geminiVoice = HsAiDefaultVoices.builtinList.firstOrNull { it.id == "gemini_aoede" }
-        val gcloudVoice = HsAiDefaultVoices.builtinList.firstOrNull { it.id == "gcloud_chirp_aoede" }
-        assertTrue(geminiVoice != null && geminiVoice.providerBadge() == "Gemini")
-        assertTrue(gcloudVoice != null && gcloudVoice.providerBadge() == "Google Cloud")
+        val firstVoice = HsAiDefaultVoices.builtinList.firstOrNull()
+        assertTrue(firstVoice != null && firstVoice.id == "vieneu_thucdoan" && firstVoice.providerBadge() == "VieNeu")
+        assertTrue(HsAiDefaultVoices.builtinList.none { it.id.startsWith("gemini_") || it.id.startsWith("gcloud_") })
     }
 
     private fun rmsMid(samples: ShortArray, startFrame: Int, endFrame: Int): Double {

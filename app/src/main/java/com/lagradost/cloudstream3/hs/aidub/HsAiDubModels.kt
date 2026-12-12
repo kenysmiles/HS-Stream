@@ -66,8 +66,6 @@ data class HsAiVoiceOption(
         "edge_tts" -> "Edge"
         "piper_onnx" -> "Piper"
         "vieneu_onnx" -> "VieNeu"
-        "gemini_tts" -> "Gemini"
-        "google_cloud_tts" -> "Google Cloud"
         "local_gpu_f5" -> "Clone"
         else -> ""
     }
@@ -198,14 +196,6 @@ object HsAiDefaultVoices {
         HsAiVoiceOption("piper_manhdung", "Mạnh Dũng (Siêu tốc)", "Nam - Piper - Mạnh mẽ, phim hành động & kiếm hiệp", "male", true, "piper_onnx"),
         HsAiVoiceOption("vieneu_thuydung", "Thùy Dung (Miền Nam)", "Nữ miền Nam - VieNeu - Phong cách tin tức", "female", true, "vieneu_onnx"),
         HsAiVoiceOption("vieneu_trucly", "Trúc Ly (Miền Bắc)", "Nữ miền Bắc - VieNeu - Phong cách tự nhiên", "female", true, "vieneu_onnx"),
-        HsAiVoiceOption("gemini_aoede", "Aoede (Gemini Song ngữ)", "Nữ dịu dàng, truyền cảm - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "female", true, "gemini_tts"),
-        HsAiVoiceOption("gemini_kore", "Kore (Gemini Song ngữ)", "Nữ sáng rõ, tự nhiên - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "female", true, "gemini_tts"),
-        HsAiVoiceOption("gemini_charon", "Charon (Gemini Song ngữ)", "Nam trầm ấm, kể chuyện - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "male", true, "gemini_tts"),
-        HsAiVoiceOption("gemini_puck", "Puck (Gemini Song ngữ)", "Nam trẻ trung, sôi nổi - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "male", true, "gemini_tts"),
-        HsAiVoiceOption("gemini_fenrir", "Fenrir (Gemini Song ngữ)", "Nam mạnh mẽ, phim hành động - Song ngữ Việt-Anh (Xoay nhiều Gemini Key)", "male", true, "gemini_tts"),
-        HsAiVoiceOption("gcloud_chirp_aoede", "Chirp3 Aoede (Google Cloud)", "Nữ Chirp3-HD - Song ngữ Việt-Anh tự nhiên", "female", true, "google_cloud_tts"),
-        HsAiVoiceOption("gcloud_chirp_charon", "Chirp3 Charon (Google Cloud)", "Nam Chirp3-HD - Trầm ấm, thuyết minh phim Việt-Anh", "male", true, "google_cloud_tts"),
-        HsAiVoiceOption("gcloud_neural2_d", "Neural2 Nam (Google Cloud)", "Nam Neural2 - Rõ chữ, tốc độ cao", "male", true, "google_cloud_tts"),
         HsAiVoiceOption("clone_c2fbbcdf", "Khang", "Giọng Nam Clone mặc định", "male", false, "local_gpu_f5"),
         HsAiVoiceOption("clone_f1de6509", "Miu", "Giọng Nữ Clone mặc định", "female", false, "local_gpu_f5"),
     )

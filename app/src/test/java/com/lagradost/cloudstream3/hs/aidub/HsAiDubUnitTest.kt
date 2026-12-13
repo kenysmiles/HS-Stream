@@ -94,12 +94,19 @@ class HsAiDubUnitTest {
             2160p/index.m3u8
         """.trimIndent()
         val picked = HsAiHlsRelayHelper.pickBestVariantUri(master, "https://cdn.example.com/hls/master.m3u8")
-        val expectedVariant = if (BuildConfig.Q10_LITE) {
-            "https://cdn.example.com/hls/720p/index.m3u8"
-        } else {
-            "https://cdn.example.com/hls/1080p/index.m3u8"
-        }
-        assertEquals(expectedVariant, picked)
+        assertEquals("https://cdn.example.com/hls/720p/index.m3u8", picked)
+
+        val aboveCapMaster = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=6400000,RESOLUTION=3840x2160
+            2160p/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=3200000,RESOLUTION=1920x1080
+            1080p/index.m3u8
+        """.trimIndent()
+        assertEquals(
+            "https://cdn.example.com/hls/1080p/index.m3u8",
+            HsAiHlsRelayHelper.pickBestVariantUri(aboveCapMaster, "https://cdn.example.com/hls/master.m3u8"),
+        )
 
         val playlistUrl = "https://cdn.example.com/hls/1080p/index.m3u8"
         val mainOpening = (1..30).joinToString("\n") { "#EXTINF:5.0,\nseg_open_$it.ts" }
@@ -263,6 +270,79 @@ class HsAiDubUnitTest {
         val firstVoice = HsAiDefaultVoices.builtinList.firstOrNull()
         assertTrue(firstVoice != null && firstVoice.id == "vieneu_thucdoan" && firstVoice.providerBadge() == "VieNeu")
         assertTrue(HsAiDefaultVoices.builtinList.none { it.id.startsWith("gemini_") || it.id.startsWith("gcloud_") })
+    }
+
+    @Test
+    fun narrationController_handlesSilentIntroAndBatchBoundaryDuplicates() {
+        // 1. 0-cue intro music when readyUntilSec covers ahead must NOT hold playback even if preparing
+        assertFalse(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = true,
+                readyUntilSec = 14.0,
+                effectiveSec = 2.0,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+            ),
+        )
+        // Startup with readyUntilSec == 0 must hold playback
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = true,
+                readyUntilSec = 0.0,
+                effectiveSec = 0.0,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+            ),
+        )
+
+        // 2. Cue extending across HLS batch boundary updates existing cue & keeps played status
+        val cueA = HsAiSubtitleCue(
+            index = 1,
+            startSec = 10.0,
+            endSec = 12.0,
+            textVi = "Xin chào!",
+            audioReady = true,
+            audioUrl = "/api/audio/abc.mp3",
+        )
+        val cuesList = mutableListOf(cueA)
+        val played = hashSetOf(HsAiNarrationController.companionCueIdentityKey(cueA))
+
+        val cueAExtended = cueA.copy(endSec = 13.8)
+        HsAiNarrationController.mergeIncomingCuesInto(cuesList, listOf(cueAExtended), played)
+        assertEquals(1, cuesList.size)
+        assertEquals(13.8, cuesList[0].endSec, 0.01)
+        assertTrue(played.contains(HsAiNarrationController.companionCueIdentityKey(cuesList[0])))
+
+        // 3. Back-to-back duplicate audioUrl or text is detected
+        assertTrue(
+            HsAiNarrationController.isDuplicateBackToBackCue(
+                cue = cueA.copy(startSec = 12.2, endSec = 14.0),
+                lastSpokenAudioUrl = "/api/audio/abc.mp3",
+                lastSpokenNormText = "xin chào",
+                lastSpokenEndSec = 12.0,
+            ),
+        )
+        assertFalse(
+            HsAiNarrationController.isDuplicateBackToBackCue(
+                cue = HsAiSubtitleCue(
+                    index = 2,
+                    startSec = 15.0,
+                    endSec = 17.0,
+                    textVi = "Câu thoại tiếp theo",
+                    audioReady = true,
+                    audioUrl = "/api/audio/def.mp3",
+                ),
+                lastSpokenAudioUrl = "/api/audio/abc.mp3",
+                lastSpokenNormText = "xin chào",
+                lastSpokenEndSec = 12.0,
+            ),
+        )
     }
 
     private fun rmsMid(samples: ShortArray, startFrame: Int, endFrame: Int): Double {

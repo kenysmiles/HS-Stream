@@ -4,17 +4,25 @@ import android.content.Context
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 object HsAiDubApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -292,17 +300,20 @@ object HsAiDubApiClient {
             return@withContext outFile
         }
 
-        val bytes = runCatching {
+        val bytes = try {
             val req = Request.Builder()
                 .url(resolvedUrl)
                 .header("User-Agent", USER_AGENT)
                 .get()
                 .build()
-            apiClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                resp.body.bytes()
+            executeCancellableCall(apiClient.newCall(req)) { resp ->
+                if (!resp.isSuccessful) null else resp.body.bytes()
             }
-        }.getOrNull() ?: return@withContext null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } ?: return@withContext null
 
         if (bytes.size <= 128) return@withContext null
         val tmpFile = File(cacheDir, ".tmp_${System.nanoTime()}.$ext")
@@ -334,12 +345,12 @@ object HsAiDubApiClient {
         }
     }
 
-    private fun executeText(
+    private suspend fun executeText(
         method: String,
         url: String,
         sessionToken: String = "",
         bodyJson: String? = null,
-    ): String? = runCatching {
+    ): String? {
         val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
         if (sessionToken.isNotBlank()) {
             builder.header("X-Session-Token", sessionToken)
@@ -349,26 +360,56 @@ object HsAiDubApiClient {
         } else {
             builder.get()
         }
-        apiClient.newCall(builder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) return@use null
-            resp.body.string()
+        return try {
+            executeCancellableCall(apiClient.newCall(builder.build())) { resp ->
+                if (!resp.isSuccessful) null else resp.body.string()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
         }
-    }.getOrNull()
+    }
 
-    private fun executeBinaryPost(url: String, sessionToken: String, bytes: ByteArray): String? =
-        runCatching {
-            val builder = Request.Builder()
-                .url(url)
-                .header("User-Agent", USER_AGENT)
-                .post(bytes.toRequestBody(binaryMediaType))
-            if (sessionToken.isNotBlank()) {
-                builder.header("X-Session-Token", sessionToken)
+    private suspend fun executeBinaryPost(url: String, sessionToken: String, bytes: ByteArray): String? {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .post(bytes.toRequestBody(binaryMediaType))
+        if (sessionToken.isNotBlank()) {
+            builder.header("X-Session-Token", sessionToken)
+        }
+        return try {
+            executeCancellableCall(relayUploadClient.newCall(builder.build())) { resp ->
+                if (!resp.isSuccessful) null else resp.body.string()
             }
-            relayUploadClient.newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                resp.body.string()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend inline fun <T> executeCancellableCall(
+        call: Call,
+        crossinline mapper: (Response) -> T?,
+    ): T? = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation {
+            runCatching { call.cancel() }
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resume(null)
             }
-        }.getOrNull()
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { resp ->
+                    val mapped = runCatching { mapper(resp) }.getOrNull()
+                    if (cont.isActive) cont.resume(mapped)
+                }
+            }
+        })
+    }
 
     private fun parseHlsRelay(obj: JSONObject?): HsAiHlsRelayInstruction? {
         if (obj == null) return null

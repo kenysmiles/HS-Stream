@@ -2,6 +2,11 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.8
+
+- tối ưu toàn diện thuyết minh & phụ đề AI (`HsAiNarrationController`, `HsAiHlsRelayHelper`, `HsAiDubApiClient`): không tạm dừng video khi cảnh mở đầu/cảnh tĩnh 0 câu thoại đã được quét phủ (`readyUntilSec`), sửa đổi giọng đọc/biểu cảm làm sạch hoàn toàn hàng đợi & cache giọng cũ, hỗ trợ hủy OkHttp tức thì theo coroutine khi tua/đổi tập và hủy relay batch `.ts` cũ;
+- sửa lỗi tạo phiên không luồng sớm trên trình phát WebView (`NGUONC`) khiến không khởi chạy lại được phiên HLS khi phát hiện `.m3u8`, giới hạn luồng HLS OCR tối đa `720p`, hạ mức ưu tiên polling khi bộ đệm đủ dài và chống đọc lặp câu thoại qua ranh giới batch HLS.
+
 ## 2.0.7
 
 - khắc phục triệt để tình trạng thuyết minh AI bị ngưng giữa chừng rồi đọc lại: cho phép luồng ExoPlayer (KKPHIM/YANHH3D) tải phân đoạn trực tiếp trên server Hugging Face thay vì ép điện thoại upload ngược lên, chỉ giữ relay trên trình duyệt NGUONC hoặc khi CDN chặn IP;

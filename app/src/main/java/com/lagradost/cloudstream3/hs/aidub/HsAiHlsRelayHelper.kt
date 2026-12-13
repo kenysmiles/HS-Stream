@@ -6,16 +6,24 @@ import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.hs.providers.KKPhimHlsSanitizer
 import com.lagradost.cloudstream3.hs.providers.YanHH3DPlayback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.coroutines.resume
 
 data class ResolvedSanitizedPlaylist(
     val playlistUrl: String,
@@ -79,10 +87,13 @@ object HsAiHlsRelayHelper {
             }
         }
         if (variants.isEmpty()) return null
-        val preferredCap = if (BuildConfig.Q10_LITE) 720 else 1080
+        val preferredCap = 720
         val capped = variants.filter { it.height <= 0 || it.height <= preferredCap }
-        val pool = capped.ifEmpty { variants }
-        return pool.maxWithOrNull(compareBy<Variant> { it.height }.thenBy { it.bandwidth })?.url
+        return if (capped.isNotEmpty()) {
+            capped.maxWithOrNull(compareBy<Variant> { it.height }.thenBy { it.bandwidth })?.url
+        } else {
+            variants.minWithOrNull(compareBy<Variant> { it.height }.thenByDescending { it.bandwidth })?.url
+        }
     }
 
     internal fun absolutizeMediaPlaylist(playlistText: String, playlistUrl: String): String {
@@ -143,6 +154,7 @@ object HsAiHlsRelayHelper {
         val firstSegIdx = batch.segIndices.firstOrNull() ?: 0
 
         for (chunkStart in batch.urls.indices step parallelism) {
+            coroutineContext.ensureActive()
             val chunkEnd = minOf(batch.urls.size, chunkStart + parallelism)
             coroutineScope {
                 (chunkStart until chunkEnd).map { idx ->
@@ -254,8 +266,8 @@ object HsAiHlsRelayHelper {
         }
     }
 
-    private fun fetchViaOkHttp(url: String, headers: Map<String, String>): ByteArray? =
-        runCatching {
+    private suspend fun fetchViaOkHttp(url: String, headers: Map<String, String>): ByteArray? =
+        try {
             val reqBuilder = Request.Builder().url(url).get()
             if (!headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
                 reqBuilder.header("User-Agent", USER_AGENT)
@@ -263,11 +275,29 @@ object HsAiHlsRelayHelper {
             headers.forEach { (k, v) ->
                 if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
             }
-            app.baseClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                resp.body.bytes()
+            val call = app.baseClient.newCall(reqBuilder.build())
+            suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation {
+                    runCatching { call.cancel() }
+                }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        response.use { resp ->
+                            val bytes = if (!resp.isSuccessful) null else runCatching { resp.body.bytes() }.getOrNull()
+                            if (cont.isActive) cont.resume(bytes)
+                        }
+                    }
+                })
             }
-        }.getOrNull()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
 
     /**
      * Fetches an initial slice of a progressive media URL for client-side audio relay

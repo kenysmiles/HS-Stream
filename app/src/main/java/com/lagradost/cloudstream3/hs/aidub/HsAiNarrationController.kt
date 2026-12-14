@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviderIdentity
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
+import com.lagradost.cloudstream3.ui.player.CS3IPlayer
 import com.lagradost.cloudstream3.ui.player.SubtitleData
 import com.lagradost.cloudstream3.ui.player.SubtitleOrigin
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
@@ -34,6 +35,8 @@ class HsAiNarrationController(
 ) {
     interface HostBridge {
         fun currentPositionMs(): Long?
+        fun currentWebViewMappedPositionMs(): Long? = null
+        fun syncExistingExoHlsState() = Unit
         fun durationMs(): Long?
         fun isPlaying(): Boolean
         fun playbackSpeed(): Float
@@ -58,6 +61,53 @@ class HsAiNarrationController(
     private val dubAudioPlayer = HsDubAudioPlayer(appContext) {
         // Uniform volume is applied immediately while dubbing is active rather than pumping per cue.
         applyConfiguredOriginalVolume()
+    }
+    private val hlsTimeMapper = HsAiHlsTimeMapper()
+
+    val exoHlsSyncObserver: CS3IPlayer.HsHlsSyncObserver = object : CS3IPlayer.HsHlsSyncObserver {
+        override fun onHlsMediaChunkLoaded(url: String, mediaStartTimeMs: Long) {
+            hlsTimeMapper.onExoMediaChunkLoaded(url, mediaStartTimeMs)
+        }
+
+        override fun onHlsSegmentPts(url: String, pts0: Double, actualDur: Double?) {
+            val idx = hlsTimeMapper.resolveSegmentIndex(url)
+            if (idx != null) {
+                hlsTimeMapper.recordSegmentPts(idx, pts0, actualDur)
+            } else {
+                val durs = if (actualDur != null && actualDur.isFinite() && actualDur > 0.05) {
+                    mapOf(url to actualDur)
+                } else {
+                    emptyMap()
+                }
+                hlsTimeMapper.importInitialExoState(emptyList(), mapOf(url to pts0), durs)
+            }
+        }
+
+        override fun onHlsSeek(targetPosMs: Long) {
+            hlsTimeMapper.onExoSeek(targetPosMs)
+        }
+    }
+
+    fun importInitialExoHlsState(
+        chunks: List<Pair<String, Long>>,
+        ptsSamples: Map<String, Double>,
+        ptsDurs: Map<String, Double> = emptyMap(),
+    ) {
+        hlsTimeMapper.importInitialExoState(chunks, ptsSamples, ptsDurs)
+    }
+
+    private fun currentCuePositionSec(): Double {
+        val rawSec = maxOf(0.0, (host.currentPositionMs() ?: 0L) / 1000.0)
+        if (!hlsTimeMapper.hasPlaylist()) {
+            return rawSec
+        }
+        if (host.isWebViewMode()) {
+            val mappedMs = host.currentWebViewMappedPositionMs()
+            if (mappedMs != null && mappedMs >= 0L) {
+                return mappedMs / 1000.0
+            }
+        }
+        return hlsTimeMapper.mapPlayerTimeToCueTime(rawSec)
     }
 
     private var currentMediaId: String = ""
@@ -99,6 +149,7 @@ class HsAiNarrationController(
     private var lastSpokenNormText: String = ""
     private var lastSpokenEndSec: Double = -1.0
     private var lastPositionSec = 0.0
+    private var lastMappedPositionSec = 0.0
     private var lastRenderedSubtitle = ""
     private var pollFailureCount = 0
 
@@ -276,7 +327,10 @@ class HsAiNarrationController(
         lastCueSpokenKey = null
         resetSpokenHistory()
         lastRenderedSubtitle = ""
+        lastPositionSec = 0.0
+        lastMappedPositionSec = 0.0
         pollFailureCount = 0
+        // Keep recorded ExoPlayer chunk/PTS state across session restarts for the same media, only clear old playlist if stream changed.
 
         applyConfiguredOriginalVolume()
 
@@ -357,6 +411,8 @@ class HsAiNarrationController(
                             if (resolved != null) {
                                 hlsPlaylistUrl = resolved.playlistUrl
                                 hlsPlaylistText = resolved.playlistText
+                                hlsTimeMapper.setPlaylist(resolved.playlistText)
+                                host.syncExistingExoHlsState()
                                 resolvedVideoUrl = resolved.playlistUrl
                                 forceClientHlsRelay = host.isWebViewMode()
                             }
@@ -375,6 +431,8 @@ class HsAiNarrationController(
                             if (resolved != null) {
                                 hlsPlaylistUrl = resolved.playlistUrl
                                 hlsPlaylistText = resolved.playlistText
+                                hlsTimeMapper.setPlaylist(resolved.playlistText)
+                                host.syncExistingExoHlsState()
                                 resolvedVideoUrl = resolved.playlistUrl
                                 forceClientHlsRelay = host.isWebViewMode()
                             }
@@ -403,6 +461,8 @@ class HsAiNarrationController(
                             if (resolved != null) {
                                 hlsPlaylistUrl = resolved.playlistUrl
                                 hlsPlaylistText = resolved.playlistText
+                                hlsTimeMapper.setPlaylist(resolved.playlistText)
+                                host.syncExistingExoHlsState()
                                 resolvedVideoUrl = resolved.playlistUrl
                                 forceClientHlsRelay = host.isWebViewMode()
                             }
@@ -429,7 +489,7 @@ class HsAiNarrationController(
 
                 if (!isActive || myGen != generation || !movieSettings.isActive) return@launch
 
-                val initPosSec = maxOf(0.0, (host.currentPositionMs() ?: 0L) / 1000.0)
+                val initPosSec = currentCuePositionSec()
                 val durSec = ((host.durationMs() ?: 0L) / 1000.0).takeIf { it > 0.0 } ?: 0.0
                 val payload = JSONObject()
                     .put("bvid", identity.bvid)
@@ -504,7 +564,7 @@ class HsAiNarrationController(
             while (isActive && targetGen == generation && movieSettings.isActive) {
                 val activeSession = session ?: break
                 val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
-                val posSec = maxOf(0.0, (host.currentPositionMs() ?: 0L) / 1000.0)
+                val posSec = currentCuePositionSec()
                 val fromSec = maxOf(0.0, posSec - 0.5)
                 val requestedVoice = effectiveVoiceId()
                 val requestedEmotion = movieSettings.emotionMode.wireValue
@@ -556,6 +616,9 @@ class HsAiNarrationController(
                 }
 
                 mergeIncomingCues(resp.subtitles)
+                if (resp.hlsSyncAnchors.isNotEmpty()) {
+                    hlsTimeMapper.ingestServerSyncAnchors(resp.hlsSyncAnchors)
+                }
                 readyUntilSec = resp.readyUntil
                 isServerPreparing = resp.preparing
                 isComplete = resp.complete
@@ -622,6 +685,8 @@ class HsAiNarrationController(
                     webViewTextFetcher = if (host.isWebViewMode()) host::webViewFetchText else null,
                 )
                 if (resolved != null && isActive && targetGen == generation && targetSeekEpoch == seekEpoch) {
+                    hlsTimeMapper.setPlaylist(resolved.playlistText)
+                    host.syncExistingExoHlsState()
                     val followUp = HsAiDubApiClient.submitHlsPlaylist(
                         serverUrl = serverUrl,
                         sessionId = activeSession.sessionId,
@@ -641,12 +706,15 @@ class HsAiNarrationController(
                     if (!isActive || targetGen != generation || targetSeekEpoch != seekEpoch || !movieSettings.isActive) break
                     if (!uploadedBatchKeys.add(batch.batchKey)) continue
                     try {
-                        val bytes = HsAiHlsRelayHelper.fetchAndNormalizeRelayBatch(
+                        val normalized = HsAiHlsRelayHelper.fetchAndNormalizeRelayBatchWithPts(
                             batch = batch,
                             defaultHeaders = host.currentStreamHeaders(),
                             webViewBytesFetcher = if (host.isWebViewMode()) host::webViewFetchBytes else null,
+                            onSegmentPts = { segIdx, pts0, dur ->
+                                hlsTimeMapper.recordSegmentPts(segIdx, pts0, dur)
+                            },
                         )
-                        if (bytes == null || bytes.isEmpty()) {
+                        if (normalized == null || normalized.bytes.isEmpty()) {
                             uploadedBatchKeys.remove(batch.batchKey)
                             continue
                         }
@@ -659,7 +727,8 @@ class HsAiNarrationController(
                             sessionId = activeSession.sessionId,
                             token = activeSession.token,
                             batchKey = batch.batchKey,
-                            buffer = bytes,
+                            buffer = normalized.bytes,
+                            segPtsHeader = normalized.segPtsHeader,
                         )
                         if (nextRelay != null && isActive && targetGen == generation && targetSeekEpoch == seekEpoch) {
                             pumpHlsRelayAsync(activeSession, nextRelay, targetGen, targetSeekEpoch)
@@ -805,10 +874,13 @@ class HsAiNarrationController(
         val posMs = host.currentPositionMs() ?: return
         val hostPlaying = host.isPlaying()
         val rawSec = posMs / 1000.0
-        val effectiveSec = rawSec - (settings.syncDelayMs / 1000.0)
+        val mappedSec = currentCuePositionSec()
+        val effectiveSec = mappedSec - (settings.syncDelayMs / 1000.0)
 
-        // Detect seek jump and debounce polling so server queues do not pile up
-        if (kotlin.math.abs(rawSec - lastPositionSec) > 3.0) {
+        // Detect seek jump and debounce polling so server queues do not pile up.
+        // Guard against internal #EXT-X-DISCONTINUITY PTS dips where raw player time jumps
+        // across discontinuity boundaries while mapped manifest cue time remains continuous.
+        if (shouldTreatAsSeekJump(rawSec, lastPositionSec, mappedSec, lastMappedPositionSec, hlsTimeMapper.hasPlaylist())) {
             seekEpoch += 1
             cancelHlsRelayJobs()
             dubAudioPlayer.stop(clearActiveCue = true)
@@ -819,14 +891,15 @@ class HsAiNarrationController(
                 if (c.endSec <= effectiveSec - 0.5) playedCueKeys.add(cueIdentityKey(c))
             }
             val bufferRemaining = readyUntilSec - effectiveSec
-            if (rawSec < lastPositionSec - 3.0 || bufferRemaining < 0.0) {
+            if (mappedSec < lastMappedPositionSec - 2.5 || bufferRemaining < 0.0) {
                 readyUntilSec = minOf(readyUntilSec, effectiveSec)
             }
-            if (session != null && (bufferRemaining < SEEK_LOW_BUFFER_SEC || rawSec < lastPositionSec - 3.0)) {
+            if (session != null && (bufferRemaining < SEEK_LOW_BUFFER_SEC || mappedSec < lastMappedPositionSec - 2.5)) {
                 scheduleDebouncedPoll(SEEK_DEBOUNCE_MS, priority = 1)
             }
         }
         lastPositionSec = rawSec
+        lastMappedPositionSec = mappedSec
 
         // 1. Update Subtitle Overlay
         val activeDisplayCue = cues.firstOrNull { effectiveSec >= it.startSec - 0.04 && effectiveSec <= it.endSec + 0.08 }
@@ -900,7 +973,7 @@ class HsAiNarrationController(
             prefetchUpcomingAudio(cues, effectiveSec, generation)
         }
 
-        val canPreShift = true
+        val canPreShift = MAX_PRE_SHIFT_SEC > 0.0
         val dueCues = ArrayList<Pair<Int, HsAiSubtitleCue>>()
         for (idx in cues.indices) {
             val c = cues[idx]
@@ -1013,8 +1086,15 @@ class HsAiNarrationController(
         downloadingAudioKeys.clear()
         lastCueSpokenKey = null
         resetSpokenHistory()
+        lastPositionSec = 0.0
+        lastMappedPositionSec = 0.0
         lastRenderedSubtitle = ""
-        if (clearStatus) overlayView?.clearAll() else overlayView?.setSubtitleText("")
+        if (clearStatus) {
+            hlsTimeMapper.resetAll()
+            overlayView?.clearAll()
+        } else {
+            overlayView?.setSubtitleText("")
+        }
     }
 
     private fun cancelPrefetchJobs() {
@@ -1161,13 +1241,24 @@ class HsAiNarrationController(
         private const val SEEK_DEBOUNCE_MS = 220L
         private const val SEEK_LOW_BUFFER_SEC = 15.0
         private const val HEALTHY_BUFFER_AHEAD_SEC = 25.0
-        private const val MAX_PRE_SHIFT_SEC = 0.75
+        internal const val MAX_PRE_SHIFT_SEC = 0.0
         private const val MIN_TURN_GAP_SEC = 0.04
         private const val MAX_DRIFT_SEC = 6.0
         private const val CUE_OVERFLOW_TOLERANCE_SEC = 2.4
 
         internal fun companionCueIdentityKey(cue: HsAiSubtitleCue): String =
             "${cue.startSec}:${cue.endSec}"
+
+        internal fun shouldTreatAsSeekJump(
+            rawSec: Double,
+            lastRawSec: Double,
+            mappedSec: Double,
+            lastMappedSec: Double,
+            hasHlsMap: Boolean,
+        ): Boolean {
+            if (kotlin.math.abs(rawSec - lastRawSec) <= 3.0) return false
+            return !hasHlsMap || kotlin.math.abs(mappedSec - lastMappedSec) > 2.5
+        }
 
         internal fun normalizeSubtitleForDedup(raw: String): String =
             raw.lowercase()

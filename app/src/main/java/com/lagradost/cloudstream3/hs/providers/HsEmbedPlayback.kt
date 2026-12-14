@@ -49,6 +49,7 @@ object HsEmbedPlayback {
         val isPaused: Boolean,
         val isEnded: Boolean,
         val seekCompleted: Boolean = false,
+        val mappedPositionMs: Long? = null,
     )
 
     sealed interface PollResult {
@@ -156,12 +157,14 @@ object HsEmbedPlayback {
         val isPaused = parts[2] == "1"
         val isEnded = parts[3] == "1"
 
+        val mappedPositionMs = parts.getOrNull(5)?.toLongOrNull()?.takeIf { it >= 0L }
         return VideoState(
             positionMs = positionMs.coerceAtMost(durationMs),
             durationMs = durationMs,
             isPaused = isPaused,
             isEnded = isEnded,
             seekCompleted = parts.getOrNull(4) == "1",
+            mappedPositionMs = mappedPositionMs?.coerceAtMost(durationMs),
         )
     }
 

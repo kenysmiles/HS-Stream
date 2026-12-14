@@ -30,6 +30,11 @@ data class ResolvedSanitizedPlaylist(
     val playlistText: String,
 )
 
+data class NormalizedRelayBatch(
+    val bytes: ByteArray,
+    val segPtsHeader: String = "",
+)
+
 object HsAiHlsRelayHelper {
     private val attrUriRegex = Regex("""URI="([^"]+)"""")
 
@@ -127,7 +132,19 @@ object HsAiHlsRelayHelper {
         batch: HsAiRelayBatch,
         defaultHeaders: Map<String, String> = emptyMap(),
         webViewBytesFetcher: (suspend (String) -> ByteArray?)? = null,
-    ): ByteArray? = withContext(Dispatchers.IO) {
+    ): ByteArray? = fetchAndNormalizeRelayBatchWithPts(
+        batch = batch,
+        defaultHeaders = defaultHeaders,
+        webViewBytesFetcher = webViewBytesFetcher,
+        onSegmentPts = null,
+    )?.bytes
+
+    suspend fun fetchAndNormalizeRelayBatchWithPts(
+        batch: HsAiRelayBatch,
+        defaultHeaders: Map<String, String> = emptyMap(),
+        webViewBytesFetcher: (suspend (String) -> ByteArray?)? = null,
+        onSegmentPts: ((segIndex: Int, pts0: Double, actualDur: Double?) -> Unit)? = null,
+    ): NormalizedRelayBatch? = withContext(Dispatchers.IO) {
         if (batch.urls.isEmpty()) return@withContext null
 
         val headers = LinkedHashMap<String, String>().apply {
@@ -151,6 +168,7 @@ object HsAiHlsRelayHelper {
 
         val parallelism = if (BuildConfig.Q10_LITE) 2 else 3
         val segResults = arrayOfNulls<ByteArray>(batch.urls.size)
+        val segPtsEntries = arrayOfNulls<String>(batch.urls.size)
         val firstSegIdx = batch.segIndices.firstOrNull() ?: 0
 
         for (chunkStart in batch.urls.indices step parallelism) {
@@ -161,12 +179,20 @@ object HsAiHlsRelayHelper {
                     async {
                         val url = batch.urls[idx]
                         var bytes = fetchBytesWithFallback(url, headers, webViewBytesFetcher)
+                        val seqNo = batch.segIndices.getOrNull(idx) ?: (firstSegIdx + idx)
                         if (bytes != null && aesKeyBytes != null && aesKeyBytes.size == 16) {
-                            val seqNo = batch.segIndices.getOrNull(idx) ?: (firstSegIdx + idx)
                             bytes = decryptAes128(bytes, aesKeyBytes, batch.keyIvHex, seqNo) ?: bytes
                         }
                         if (bytes != null) {
                             bytes = stripDisguisedPngHeaderIfNeeded(bytes)
+                            val span = HsAiHlsTimeMapper.parseTsSegmentPtsSpan(bytes)
+                            val pts0 = span?.pts0 ?: HsAiHlsTimeMapper.parseMp4SegmentTfdtSec(bytes)
+                            if (pts0 != null && pts0.isFinite() && pts0 >= 0.0) {
+                                val dur = span?.actualDur
+                                onSegmentPts?.invoke(seqNo, pts0, dur)
+                                val durPart = if (dur != null && dur > 0.05) "%.3f".format(java.util.Locale.US, dur) else ""
+                                segPtsEntries[idx] = "$seqNo:${"%.3f".format(java.util.Locale.US, pts0)}:$durPart"
+                            }
                         }
                         segResults[idx] = bytes
                     }
@@ -191,7 +217,10 @@ object HsAiHlsRelayHelper {
                 pos += seg.size
             }
         }
-        merged
+        NormalizedRelayBatch(
+            bytes = merged,
+            segPtsHeader = segPtsEntries.filterNotNull().joinToString(","),
+        )
     }
 
     internal fun stripDisguisedPngHeaderIfNeeded(bytes: ByteArray): ByteArray {

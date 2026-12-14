@@ -182,6 +182,7 @@ data class HsAiSegmentsResponse(
     val preparationErrorCode: String = "",
     val hlsRelay: HsAiHlsRelayInstruction? = null,
     val audioRelay: HsAiAudioRelayInstruction? = null,
+    val hlsSyncAnchors: List<HsAiHlsSyncAnchor> = emptyList(),
     val subtitles: List<HsAiSubtitleCue> = emptyList(),
 )
 

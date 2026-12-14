@@ -157,7 +157,7 @@ object HsAiDubDialog {
             working.voiceId.ifBlank { HsAiDubPreferences.getDefaultVoiceId(context) }
         )
         val currentVoiceLabel = voices.firstOrNull { it.id == activeVoiceId }?.formattedTitle()
-            ?: "Ngọc Huyền Pro (Siêu tốc) (Piper)"
+            ?: "Thục Đoan (Miền Nam) (VieNeu)"
         val voiceRow = actionRow("Giọng đọc", currentVoiceLabel) { row ->
             val labels = voices.map { it.formattedTitle() }
             val curId = HsAiDefaultVoices.sanitizeVoiceId(

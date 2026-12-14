@@ -2,6 +2,12 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.9
+
+- xử lý dứt điểm tình trạng thuyết minh & phụ đề AI bị trôi đi trước phim dần theo thời gian khi xem luồng HLS (đặc biệt trên KKPHIM/NGUONC/YANHH3D khi thời lượng PTS thực tế trong các đoạn `.ts` dài hơn `#EXTINF` trong `.m3u8`):
+  - bổ sung `HsAiHlsTimeMapper` đồng bộ trực tiếp thời gian phát thực của ExoPlayer (`CS3IPlayer` `PtsSniffingDataSource` + `AnalyticsListener` chunk anchor theo từng vùng discontinuity và in-buffer/out-of-buffer seek) và WebView (`HsEmbedPlayerController` `hls.js` / `MediaSource` / `SourceBuffer` time mapper với chu kỳ lấy mẫu `250ms` khi bật AI) về đúng mốc thời gian chuẩn của phụ đề;
+  - gửi/nhận `hlsSyncAnchors` và header `X-Suri-Seg-Pts` qua `HsAiDubApiClient` / `HsAiHlsRelayHelper` và đặt `MAX_PRE_SHIFT_SEC = 0.0` trong `HsAiNarrationController` để giọng thuyết minh luôn khớp chính xác thời điểm lời thoại xuất hiện.
+
 ## 2.0.8
 
 - tối ưu toàn diện thuyết minh & phụ đề AI (`HsAiNarrationController`, `HsAiHlsRelayHelper`, `HsAiDubApiClient`): không tạm dừng video khi cảnh mở đầu/cảnh tĩnh 0 câu thoại đã được quét phủ (`readyUntilSec`), sửa đổi giọng đọc/biểu cảm làm sạch hoàn toàn hàng đợi & cache giọng cũ, hỗ trợ hủy OkHttp tức thì theo coroutine khi tua/đổi tập và hủy relay batch `.ts` cũ;

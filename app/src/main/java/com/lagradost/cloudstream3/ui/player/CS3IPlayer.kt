@@ -17,6 +17,8 @@ import androidx.annotation.MainThread
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.core.net.toUri
+import androidx.media3.common.C.DATA_TYPE_MEDIA
+import androidx.media3.common.C.RESULT_END_OF_INPUT
 import androidx.media3.common.C.TIME_UNSET
 import androidx.media3.common.C.TRACK_TYPE_AUDIO
 import androidx.media3.common.C.TRACK_TYPE_TEXT
@@ -34,9 +36,11 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
@@ -62,6 +66,8 @@ import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
@@ -85,6 +91,7 @@ import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.debugAssert
+import com.lagradost.cloudstream3.hs.aidub.HsAiHlsTimeMapper
 import com.lagradost.cloudstream3.hs.aidub.HsVocalDuckingAudioProcessor
 import com.lagradost.cloudstream3.hs.diagnostics.HsPlayerDiagnostics
 import com.lagradost.cloudstream3.mvvm.logError
@@ -172,6 +179,81 @@ class CS3IPlayer : IPlayer {
 
     private var currentWindow: Int = 0
     private var playbackPosition: Long = 0
+
+    interface HsHlsSyncObserver {
+        fun onHlsMediaChunkLoaded(url: String, mediaStartTimeMs: Long)
+        fun onHlsSegmentPts(url: String, pts0: Double, actualDur: Double? = null)
+        fun onHlsSeek(targetPosMs: Long = -1L)
+    }
+
+    private val hlsSyncLock = Any()
+    private val recordedHlsChunks = ArrayList<Pair<String, Long>>()
+    private val recordedHlsPts = LinkedHashMap<String, Double>()
+    private val recordedHlsDurs = LinkedHashMap<String, Double>()
+    @Volatile
+    private var hlsSyncObserver: HsHlsSyncObserver? = null
+
+    fun setHsHlsSyncObserver(
+        observer: HsHlsSyncObserver?,
+        replayExisting: ((List<Pair<String, Long>>, Map<String, Double>, Map<String, Double>) -> Unit)? = null,
+    ) {
+        val snapshotChunks: List<Pair<String, Long>>
+        val snapshotPts: Map<String, Double>
+        val snapshotDurs: Map<String, Double>
+        synchronized(hlsSyncLock) {
+            hlsSyncObserver = observer
+            snapshotChunks = recordedHlsChunks.toList()
+            snapshotPts = LinkedHashMap(recordedHlsPts)
+            snapshotDurs = LinkedHashMap(recordedHlsDurs)
+        }
+        if (observer != null) {
+            replayExisting?.invoke(snapshotChunks, snapshotPts, snapshotDurs)
+        }
+    }
+
+    private fun recordExoSegmentPts(url: String, pts0: Double, actualDur: Double? = null) {
+        if (url.isBlank() || !pts0.isFinite() || pts0 < 0.0) return
+        val obs: HsHlsSyncObserver?
+        synchronized(hlsSyncLock) {
+            if (recordedHlsPts.size > 2048) {
+                val firstKey = recordedHlsPts.keys.firstOrNull()
+                if (firstKey != null) {
+                    recordedHlsPts.remove(firstKey)
+                    recordedHlsDurs.remove(firstKey)
+                }
+            }
+            recordedHlsPts[url] = pts0
+            if (actualDur != null && actualDur.isFinite() && actualDur > 0.05) {
+                recordedHlsDurs[url] = actualDur
+            }
+            obs = hlsSyncObserver
+        }
+        obs?.onHlsSegmentPts(url, pts0, actualDur)
+    }
+
+    private fun recordExoChunkLoad(url: String, mediaStartTimeMs: Long) {
+        if (url.isBlank() || mediaStartTimeMs < 0L) return
+        val obs: HsHlsSyncObserver?
+        synchronized(hlsSyncLock) {
+            if (recordedHlsChunks.size > 2048) recordedHlsChunks.removeAt(0)
+            recordedHlsChunks.add(url to mediaStartTimeMs)
+            obs = hlsSyncObserver
+        }
+        obs?.onHlsMediaChunkLoaded(url, mediaStartTimeMs)
+    }
+
+    private fun notifyExoHlsSeek(targetPosMs: Long) {
+        val obs: HsHlsSyncObserver?
+        synchronized(hlsSyncLock) {
+            val minMs = recordedHlsChunks.minOfOrNull { it.second }
+            val maxMs = recordedHlsChunks.maxOfOrNull { it.second }
+            if (minMs == null || maxMs == null || targetPosMs < minMs - 1_000L || targetPosMs > maxMs + 35_000L) {
+                recordedHlsChunks.clear()
+            }
+            obs = hlsSyncObserver
+        }
+        obs?.onHlsSeek(targetPosMs)
+    }
 
     private val subtitleHelper = PlayerSubtitleHelper()
     private val vocalDuckingProcessor = HsVocalDuckingAudioProcessor()
@@ -816,6 +898,109 @@ class CS3IPlayer : IPlayer {
             }
         }
 
+        private class PtsSniffingDataSource(
+            private val upstream: DataSource,
+            private val onSegmentPts: (String, Double, Double?) -> Unit,
+        ) : DataSource {
+            class Factory(
+                private val upstreamFactory: DataSource.Factory,
+                private val onSegmentPts: (String, Double, Double?) -> Unit,
+            ) : DataSource.Factory {
+                override fun createDataSource(): DataSource =
+                    PtsSniffingDataSource(upstreamFactory.createDataSource(), onSegmentPts)
+            }
+
+            private var activeUri: String = ""
+            private var shouldSniff: Boolean = false
+            private var ptsEmitted: Boolean = false
+            private var sniffBuf: ByteArray? = null
+            private var sniffLen: Int = 0
+
+            override fun addTransferListener(transferListener: TransferListener) {
+                upstream.addTransferListener(transferListener)
+            }
+
+            override fun open(dataSpec: DataSpec): Long {
+                val uriStr = dataSpec.uri.toString()
+                activeUri = uriStr
+                sniffLen = 0
+                ptsEmitted = false
+                val cleanLower = uriStr.substringBefore('#').substringBefore('?').lowercase()
+                shouldSniff = dataSpec.position == 0L &&
+                    !cleanLower.endsWith(".m3u8") &&
+                    !cleanLower.endsWith(".key") &&
+                    !cleanLower.endsWith(".vtt") &&
+                    !cleanLower.endsWith(".srt") &&
+                    !cleanLower.endsWith(".ass")
+                return upstream.open(dataSpec)
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                val read = upstream.read(buffer, offset, length)
+                if (shouldSniff && !ptsEmitted) {
+                    if (read > 0) {
+                        val cap = SNIFF_MAX_BYTES - sniffLen
+                        if (cap > 0) {
+                            val toCopy = minOf(read, cap)
+                            val buf = sniffBuf ?: ByteArray(SNIFF_MAX_BYTES).also { sniffBuf = it }
+                            System.arraycopy(buffer, offset, buf, sniffLen, toCopy)
+                            sniffLen += toCopy
+                        }
+                        if (sniffLen >= SNIFF_MAX_BYTES) {
+                            tryEmitPts()
+                            shouldSniff = false
+                        }
+                    } else if (read == RESULT_END_OF_INPUT) {
+                        tryEmitPts()
+                        shouldSniff = false
+                    }
+                }
+                return read
+            }
+
+            override fun getUri(): Uri? = upstream.uri
+
+            override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+            override fun close() {
+                if (shouldSniff && !ptsEmitted && sniffLen >= 188) {
+                    tryEmitPts()
+                }
+                shouldSniff = false
+                sniffBuf = null
+                sniffLen = 0
+                upstream.close()
+            }
+
+            private fun tryEmitPts() {
+                val buf = sniffBuf ?: return
+                val len = sniffLen
+                if (len < 16 || ptsEmitted) return
+                // Skip HLS playlists served from extensionless or disguised paths (e.g. play.php)
+                var headIdx = 0
+                while (headIdx < minOf(len, 16) && buf[headIdx].toInt().toChar().isWhitespace()) headIdx++
+                if (headIdx + 7 <= len &&
+                    buf[headIdx] == '#'.code.toByte() &&
+                    buf[headIdx + 1] == 'E'.code.toByte() &&
+                    buf[headIdx + 2] == 'X'.code.toByte() &&
+                    buf[headIdx + 3] == 'T'.code.toByte()
+                ) {
+                    ptsEmitted = true
+                    return
+                }
+                val span = HsAiHlsTimeMapper.parseTsSegmentPtsSpan(buf, len)
+                val pts0 = span?.pts0 ?: HsAiHlsTimeMapper.parseMp4SegmentTfdtSec(buf, len)
+                if (pts0 != null && pts0.isFinite() && pts0 >= 0.0) {
+                    ptsEmitted = true
+                    onSegmentPts(activeUri, pts0, span?.actualDur)
+                }
+            }
+
+            companion object {
+                private const val SNIFF_MAX_BYTES = 32_768
+            }
+        }
+
         private fun createVideoSource(
             link: ExtractorLink,
             engine: CronetEngine?,
@@ -1290,7 +1475,7 @@ class CS3IPlayer : IPlayer {
             .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_MERGE_FRAGMENTED_SIDX)
 
         // Bypass ExoPlayer disk range-caching when an HTTP interceptor transforms responses.
-        val dataSourceFactory = when {
+        val baseDataSourceFactory = when {
             onlineSource == null -> null
             bypassCache -> onlineSource
             else -> {
@@ -1302,6 +1487,11 @@ class CS3IPlayer : IPlayer {
                     setUpstreamDataSourceFactory(onlineSource)
                 }
             }
+        }
+        val dataSourceFactory: DataSource.Factory? = if (baseDataSourceFactory != null && currentLink?.type == ExtractorLinkType.M3U8) {
+            PtsSniffingDataSource.Factory(baseDataSourceFactory, ::recordExoSegmentPts)
+        } else {
+            baseDataSourceFactory
         }
 
         val defaultMediaSourceFactory = if (dataSourceFactory != null) {
@@ -1408,6 +1598,7 @@ class CS3IPlayer : IPlayer {
             )
             setHandleAudioBecomingNoisy(true)
             setPlaybackSpeed(playBackSpeed)
+            this.removeAnalyticsListener(tracksAnalyticsListener)
             this.addAnalyticsListener(tracksAnalyticsListener)
         }
     }
@@ -1655,6 +1846,7 @@ class CS3IPlayer : IPlayer {
                     if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                         reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
                     ) {
+                        notifyExoHlsSeek(newPosition.positionMs)
                         event(HistoryCheckpointEvent(isSeek = true))
                     }
                 }
@@ -2011,11 +2203,16 @@ class CS3IPlayer : IPlayer {
             val provider = getApiFromNameNull(link.source)
             val interceptor: Interceptor? = provider?.getVideoInterceptor(link)
 
+            synchronized(hlsSyncLock) {
+                recordedHlsChunks.clear()
+                recordedHlsPts.clear()
+                recordedHlsDurs.clear()
+            }
             val onlineSourceFactory =
                 createVideoSource(
                     link = link,
                     engine = tryCreateEngine(context, simpleCacheSize),
-                    interceptor = interceptor
+                    interceptor = interceptor,
                 )
 
             val offlineSourceFactory = context.createOfflineSource()
@@ -2107,6 +2304,16 @@ class CS3IPlayer : IPlayer {
             decoderCounters: DecoderCounters
         ) {
             event(TracksChangedEvent())
+        }
+
+        override fun onLoadCompleted(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData,
+        ) {
+            if (mediaLoadData.dataType == DATA_TYPE_MEDIA && mediaLoadData.mediaStartTimeMs != TIME_UNSET) {
+                recordExoChunkLoad(loadEventInfo.uri.toString(), mediaLoadData.mediaStartTimeMs)
+            }
         }
 
         override fun onAudioDisabled(

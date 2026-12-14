@@ -159,6 +159,30 @@ object HsAiDubApiClient {
                 silentCue = obj.optBoolean("silentCue", false),
             )
         }
+        val rawAnchors = json.optJSONArray("hlsSyncAnchors")
+        val syncAnchors = if (rawAnchors != null && rawAnchors.length() > 0) {
+            buildList(rawAnchors.length()) {
+                for (i in 0 until rawAnchors.length()) {
+                    val obj = rawAnchors.optJSONObject(i) ?: continue
+                    val idx = obj.optInt("idx", -1)
+                    val pts0 = obj.optDouble("pts0", Double.NaN)
+                    if (idx < 0 || !pts0.isFinite() || pts0 < 0.0) continue
+                    val dur = if (obj.has("dur") && !obj.isNull("dur")) obj.optDouble("dur", Double.NaN) else Double.NaN
+                    add(
+                        HsAiHlsSyncAnchor(
+                            idx = idx,
+                            cc = obj.optInt("cc", 0),
+                            m0 = obj.optDouble("m0", 0.0),
+                            m1 = obj.optDouble("m1", 0.0),
+                            pts0 = pts0,
+                            dur = dur.takeIf { it.isFinite() && it > 0.05 },
+                        )
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
         HsAiSegmentsResponse(
             bvid = json.optString("bvid"),
             cid = json.optString("cid"),
@@ -178,6 +202,7 @@ object HsAiDubApiClient {
             preparationErrorCode = json.optString("preparationErrorCode"),
             hlsRelay = parseHlsRelay(json.optJSONObject("hlsRelay")),
             audioRelay = parseAudioRelay(json.optJSONObject("audioRelay")),
+            hlsSyncAnchors = syncAnchors,
             subtitles = subs,
         )
     }
@@ -210,10 +235,12 @@ object HsAiDubApiClient {
         token: String,
         batchKey: String,
         buffer: ByteArray,
+        segPtsHeader: String = "",
     ): HsAiHlsRelayInstruction? = withContext(Dispatchers.IO) {
         val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
         val url = "$base/api/watch/sessions/${sessionId.urlEncode()}/hls-relay?batchKey=${batchKey.urlEncode()}"
-        val text = executeBinaryPost(url, token, buffer) ?: return@withContext null
+        val extraHeaders = if (segPtsHeader.isNotBlank()) mapOf("X-Suri-Seg-Pts" to segPtsHeader) else emptyMap()
+        val text = executeBinaryPost(url, token, buffer, extraHeaders) ?: return@withContext null
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
         parseHlsRelay(json.optJSONObject("hlsRelay"))
     }
@@ -371,13 +398,21 @@ object HsAiDubApiClient {
         }
     }
 
-    private suspend fun executeBinaryPost(url: String, sessionToken: String, bytes: ByteArray): String? {
+    private suspend fun executeBinaryPost(
+        url: String,
+        sessionToken: String,
+        bytes: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): String? {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
             .post(bytes.toRequestBody(binaryMediaType))
         if (sessionToken.isNotBlank()) {
             builder.header("X-Session-Token", sessionToken)
+        }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) builder.header(k, v)
         }
         return try {
             executeCancellableCall(relayUploadClient.newCall(builder.build())) { resp ->

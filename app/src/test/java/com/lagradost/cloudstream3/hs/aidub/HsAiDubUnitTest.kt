@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.hs.aidub
 
 import com.lagradost.cloudstream3.BuildConfig
+import com.lagradost.cloudstream3.hs.providers.HsEmbedPlayback
 import com.lagradost.cloudstream3.hs.providers.KKPhimHlsSanitizer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -343,6 +344,178 @@ class HsAiDubUnitTest {
                 lastSpokenEndSec = 12.0,
             ),
         )
+        assertEquals(0.0, HsAiNarrationController.MAX_PRE_SHIFT_SEC, 0.0001)
+    }
+
+    @Test
+    fun hlsTimeMapper_preventsProgressivePtsDriftAcrossContinuousAndSeekedPlayback() {
+        // Build a 200-segment playlist matching KKPhim's 3.00s #EXTINF vs 3.125s real TS PTS (+4.167% drift/seg)
+        val sb = StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n")
+        for (i in 0 until 62) {
+            sb.append("#EXTINF:3.0,\nseg_$i.ts\n")
+        }
+        sb.append("#EXT-X-DISCONTINUITY\n#EXTINF:3.84,\nconvertv9/seg_62.ts\n#EXT-X-DISCONTINUITY\n")
+        for (i in 63 until 200) {
+            sb.append("#EXTINF:3.0,\nseg_$i.ts\n")
+        }
+        sb.append("#EXT-X-ENDLIST\n")
+
+        val mapper = HsAiHlsTimeMapper()
+        mapper.setPlaylist(sb.toString())
+        assertTrue(mapper.hasPlaylist())
+
+        // Verify TS PTS parser handles disguised PNG prefix + 90kHz video PTS
+        val tsPkt1 = buildSyntheticTsPacket(ptsSec = 50.60)
+        val tsPkt2 = buildSyntheticTsPacket(ptsSec = 53.64)
+        val pngHeader = ByteArray(12).apply {
+            this[0] = 0x89.toByte()
+            this[1] = 'P'.code.toByte()
+            this[2] = 'N'.code.toByte()
+            this[3] = 'G'.code.toByte()
+        }
+        val combined = pngHeader + tsPkt1 + tsPkt2
+        val parsedSpan = HsAiHlsTimeMapper.parseTsSegmentPtsSpan(combined)
+        assertTrue(parsedSpan != null)
+        assertEquals(50.60, parsedSpan!!.pts0, 0.002)
+        assertEquals(53.64, parsedSpan.ptsEnd, 0.002)
+
+        // Simulate ExoPlayer starting at seg_0 (m0=0.0, pts0=1.48) and progressing to seg_50 (m0=150.0, pts0=1.48 + 50*3.125 = 157.73)
+        mapper.recordSegmentPtsFromBytes(
+            "https://cdn.example.com/hls/seg_0.ts",
+            buildSyntheticTsPacket(1.48) + buildSyntheticTsPacket(4.565),
+        )
+        mapper.onExoMediaChunkLoaded("https://cdn.example.com/hls/seg_0.ts", 0L)
+        mapper.ingestServerSyncAnchors(
+            listOf(
+                HsAiHlsSyncAnchor(idx = 50, cc = 0, m0 = 150.0, m1 = 153.0, pts0 = 157.73, dur = 3.125),
+                HsAiHlsSyncAnchor(idx = 51, cc = 0, m0 = 153.0, m1 = 156.0, pts0 = 160.855, dur = 3.125),
+            ),
+        )
+        // ExoPlayer currentPosition at start of seg_50 is 157.73 - 1.48 = 156.25s (6.25s ahead of m0=150.0s!)
+        val mappedAt50 = mapper.mapPlayerTimeToCueTime(156.25)
+        assertEquals(150.0, mappedAt50, 0.05)
+        // Mid-segment at 156.25 + 1.5625 = 157.8125s -> maps to m0 + 1.50 = 151.50s!
+        assertEquals(151.5, mapper.mapPlayerTimeToCueTime(157.8125), 0.05)
+
+        // Cross discontinuity into cc=2 (seg_63, m0=189.84, pts0=198.36) and drift further to seg_180 (m0=540.84, pts0=198.36 + 117*3.125 = 563.985)
+        mapper.onExoMediaChunkLoaded("https://cdn.example.com/hls/seg_63.ts", 189_840L)
+        mapper.ingestServerSyncAnchors(
+            listOf(
+                HsAiHlsSyncAnchor(idx = 63, cc = 2, m0 = 189.84, m1 = 192.84, pts0 = 198.36, dur = 3.125),
+                HsAiHlsSyncAnchor(idx = 180, cc = 2, m0 = 540.84, m1 = 543.84, pts0 = 563.985, dur = 3.125),
+                HsAiHlsSyncAnchor(idx = 181, cc = 2, m0 = 543.84, m1 = 546.84, pts0 = 567.110, dur = 3.125),
+            ),
+        )
+        // ExoPlayer currentPosition at seg_180 is 189.84 + (563.985 - 198.36) = 555.465s (+14.625s ahead of m0!)
+        assertEquals(540.84, mapper.mapPlayerTimeToCueTime(555.465), 0.06)
+
+        // Simulate user seeking to seg_180 (m0=540.84): ExoPlayer resets TimestampAdjuster to 540.84 at seg_180
+        mapper.onExoSeek()
+        mapper.onExoMediaChunkLoaded("https://cdn.example.com/hls/seg_180.ts", 540_840L)
+        assertEquals(540.84, mapper.mapPlayerTimeToCueTime(540.84), 0.05)
+        assertEquals(543.84, mapper.mapPlayerTimeToCueTime(543.965), 0.05)
+
+        // Verify in-buffer seek (e.g. -10s rewind inside ExoPlayer's 30s back-buffer) preserves anchors
+        mapper.ingestServerSyncAnchors(
+            listOf(
+                HsAiHlsSyncAnchor(idx = 182, cc = 2, m0 = 546.84, m1 = 549.84, pts0 = 570.235, dur = 3.125),
+            ),
+        )
+        // Advance to seg_181 (543.965..547.090) and load seg_181 then seek back inside buffer to 541.5s
+        mapper.onExoMediaChunkLoaded("https://cdn.example.com/hls/seg_181.ts", 543_840L)
+        mapper.onExoSeek(541_500L)
+        assertEquals(541.47, mapper.mapPlayerTimeToCueTime(541.5), 0.08)
+        // Contiguous next load (seg_182) after in-buffer seek must NOT overwrite tsOffset
+        mapper.onExoMediaChunkLoaded("https://cdn.example.com/hls/seg_182.ts", 546_840L)
+        assertEquals(546.84, mapper.mapPlayerTimeToCueTime(547.09), 0.08)
+
+        // Verify HsEmbedPlayback parses optional 6th mappedPositionMs field cleanly and treats -1 as null
+        val webPoll = HsEmbedPlayback.parseVideoState("\"555465,1396000,0,0,0,540840\"")
+        assertTrue(webPoll != null)
+        assertEquals(555465L, webPoll!!.positionMs)
+        assertEquals(540840L, webPoll.mappedPositionMs)
+
+        val unmappedWebPoll = HsEmbedPlayback.parseVideoState("\"555465,1396000,0,0,0,-1\"")
+        assertTrue(unmappedWebPoll != null)
+        assertEquals(null, unmappedWebPoll!!.mappedPositionMs)
+    }
+
+    @Test
+    fun hlsTimeMapper_disambiguatesOverlappingDiscontinuityAnchorsAndServerFallback() {
+        // Real KKPhim jrfCgn06 scenario: cc=0 seg_61 drifts to p0=184.40..186.36 while cc=3 convertv9/seg_63
+        // anchors at p0=182.60..185.68 (overlapping p0..p1!).
+        val sb = StringBuilder("#EXTM3U\n#EXT-X-VERSION:3\n")
+        for (i in 0 until 62) sb.append("#EXTINF:3.0,\nseg_$i.ts\n")
+        sb.append("#EXT-X-DISCONTINUITY\n#EXTINF:3.84,\nconvertv9/seg_62.ts\n")
+        sb.append("#EXT-X-DISCONTINUITY\n#EXT-X-DISCONTINUITY\n#EXTINF:3.0,\nconvertv9/seg_63.ts\n")
+        sb.append("#EXT-X-ENDLIST\n")
+
+        val mapper = HsAiHlsTimeMapper()
+        mapper.setPlaylist(sb.toString())
+        mapper.ingestServerSyncAnchors(
+            listOf(
+                HsAiHlsSyncAnchor(idx = 0, cc = 0, m0 = 0.0, m1 = 3.0, pts0 = 1.48, dur = 3.12),
+                HsAiHlsSyncAnchor(idx = 59, cc = 0, m0 = 177.0, m1 = 180.0, pts0 = 185.56, dur = 3.12),
+                HsAiHlsSyncAnchor(idx = 60, cc = 0, m0 = 180.0, m1 = 183.0, pts0 = 188.68, dur = 3.12),
+                HsAiHlsSyncAnchor(idx = 61, cc = 0, m0 = 183.0, m1 = 186.0, pts0 = 191.80, dur = 3.12),
+                HsAiHlsSyncAnchor(idx = 62, cc = 1, m0 = 186.0, m1 = 189.84, pts0 = 1.48, dur = 3.96),
+                HsAiHlsSyncAnchor(idx = 63, cc = 3, m0 = 189.84, m1 = 192.84, pts0 = 1.48, dur = 3.08),
+            ),
+        )
+        // Server-only fallback (no ExoPlayer chunk loads yet) must already build anchors from server pts0
+        assertEquals(178.5, mapper.mapPlayerTimeToCueTime(185.64), 0.1)
+        // Continuous step into seg_60 (raw=187.20..190.32 overlapping seg_62 raw=186.0..189.96)
+        assertEquals(181.5, mapper.mapPlayerTimeToCueTime(188.76), 0.1)
+        // Continuous step into overlapping seg_61 (raw=190.32..193.44 vs seg_63 raw=189.84..192.92):
+        // must stay in seg_61 (~183.0..186.0) rather than jumping +6.8s ahead to seg_63!
+        val mappedSeg61 = mapper.mapPlayerTimeToCueTime(190.80)
+        assertTrue("Expected seg_61 range (<186.5), got $mappedSeg61", mappedSeg61 < 186.5)
+
+        // Crossing into seg_62 causes raw player position to dip (193.44 -> 186.0) while mapped cue time stays ~186.0:
+        // must NOT trigger a false seek jump!
+        assertFalse(
+            HsAiNarrationController.shouldTreatAsSeekJump(
+                rawSec = 186.0,
+                lastRawSec = 193.44,
+                mappedSec = 186.0,
+                lastMappedSec = 185.95,
+                hasHlsMap = true,
+            ),
+        )
+        // A real seek where both raw and mapped jump > 3s MUST still trigger seek reset
+        assertTrue(
+            HsAiNarrationController.shouldTreatAsSeekJump(
+                rawSec = 300.0,
+                lastRawSec = 186.0,
+                mappedSec = 290.0,
+                lastMappedSec = 186.0,
+                hasHlsMap = true,
+            ),
+        )
+    }
+
+    private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
+        val pkt = ByteArray(188) { 0xFF.toByte() }
+        pkt[0] = 0x47.toByte()
+        pkt[1] = 0x41.toByte()
+        pkt[2] = 0x00.toByte()
+        pkt[3] = 0x10.toByte()
+        pkt[4] = 0x00.toByte()
+        pkt[5] = 0x00.toByte()
+        pkt[6] = 0x01.toByte()
+        pkt[7] = 0xE0.toByte()
+        pkt[8] = 0x00.toByte()
+        pkt[9] = 0x10.toByte()
+        pkt[10] = 0x80.toByte()
+        pkt[11] = 0x80.toByte()
+        pkt[12] = 0x05.toByte()
+        val ticks = kotlin.math.round(ptsSec * 90_000.0).toLong()
+        pkt[13] = (((ticks ushr 29) and 0x0EL) or 0x21L).toByte()
+        pkt[14] = ((ticks ushr 22) and 0xFFL).toByte()
+        pkt[15] = (((ticks ushr 14) and 0xFEL) or 0x01L).toByte()
+        pkt[16] = ((ticks ushr 7) and 0xFFL).toByte()
+        pkt[17] = (((ticks shl 1) and 0xFEL) or 0x01L).toByte()
+        return pkt
     }
 
     private fun rmsMid(samples: ShortArray, startFrame: Int, endFrame: Int): Double {

@@ -1795,6 +1795,7 @@ class GeneratorPlayer : FullScreenPlayer() {
         clearHsHistoryPlayback()
         hsAiController?.destroy()
         hsAiController = null
+        (player as? CS3IPlayer)?.setHsHlsSyncObserver(null)
         hsEmbedController?.destroy()
         hsEmbedController = null
         super.onDestroyView()
@@ -1803,6 +1804,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     override fun onDestroy() {
         hsAiController?.destroy()
         hsAiController = null
+        (player as? CS3IPlayer)?.setHsHlsSyncObserver(null)
         hsEmbedController?.destroy()
         hsEmbedController = null
         ResultFragment.updateUI()
@@ -2730,6 +2732,15 @@ class GeneratorPlayer : FullScreenPlayer() {
             host = object : HsAiNarrationController.HostBridge {
                 override fun currentPositionMs(): Long? = currentPlaybackPosition()
 
+                override fun currentWebViewMappedPositionMs(): Long? = hsEmbedController?.getAiCuePositionMs()
+
+                override fun syncExistingExoHlsState() {
+                    val ctrl = hsAiController ?: return
+                    (player as? CS3IPlayer)?.setHsHlsSyncObserver(ctrl.exoHlsSyncObserver) { chunks, pts, durs ->
+                        ctrl.importInitialExoHlsState(chunks, pts, durs)
+                    }
+                }
+
                 override fun durationMs(): Long? = currentPlaybackDuration()
 
                 override fun isPlaying(): Boolean = if (hsEmbedController?.isActive == true) {
@@ -2820,7 +2831,12 @@ class GeneratorPlayer : FullScreenPlayer() {
                     hsEmbedController?.updateAiDubActiveState(isActive)
                 }
             },
-        ).also { hsAiController = it }
+        ).also { ctrl ->
+            hsAiController = ctrl
+            (player as? CS3IPlayer)?.setHsHlsSyncObserver(ctrl.exoHlsSyncObserver) { chunks, pts, durs ->
+                ctrl.importInitialExoHlsState(chunks, pts, durs)
+            }
+        }
     }
 
     override fun showAiDubDialogue() {

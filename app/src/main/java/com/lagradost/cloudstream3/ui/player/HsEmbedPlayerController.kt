@@ -139,8 +139,10 @@ class HsEmbedPlayerController(
     private var skipActionLabel: String = "Bỏ qua mở đầu"
 
     private var lastPositionMs: Long? = null
+    private var lastMappedPositionMs: Long? = null
     private var lastDurationMs: Long? = null
     private var lastIsPaused: Boolean = true
+    private var aiDubActive: Boolean = false
 
     private val autoHideRunnable = Runnable {
         if (isActive && hasDetectedVideo && !lastIsPaused) {
@@ -176,6 +178,7 @@ class HsEmbedPlayerController(
         skipActionVisible = false
         floatingIntroSkipVisible = false
         lastPositionMs = null
+        lastMappedPositionMs = null
         lastDurationMs = null
         lastIsPaused = true
 
@@ -242,6 +245,8 @@ class HsEmbedPlayerController(
 
     fun getPosition(): Long? = lastPositionMs?.takeIf { isActive }
 
+    fun getAiCuePositionMs(): Long? = lastMappedPositionMs?.takeIf { isActive }
+
     fun getDuration(): Long? = lastDurationMs?.takeIf { isActive && it > 0L }
 
     fun isVideoPlaying(): Boolean = isActive && hasDetectedVideo && !lastIsPaused
@@ -290,7 +295,11 @@ class HsEmbedPlayerController(
     }
 
     fun updateAiDubActiveState(dubActive: Boolean) {
+        aiDubActive = dubActive
         aiDubButton?.text = if (dubActive) "AI: BẬT" else "AI Lồng tiếng"
+        if (dubActive && isActive && isResumed) {
+            scheduleNextPoll(AI_ACTIVE_POLL_INTERVAL_MS)
+        }
     }
 
     suspend fun fetchTextInWebView(url: String): String? =
@@ -521,6 +530,7 @@ class HsEmbedPlayerController(
         mainHandler.removeCallbacks(autoHideRunnable)
         hideCustomView()
         lastPositionMs = null
+        lastMappedPositionMs = null
         lastDurationMs = null
         hasDetectedVideo = false
         detectedM3u8Url = ""
@@ -634,9 +644,16 @@ class HsEmbedPlayerController(
                     }
                 }
 
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (!isActive || url.isNullOrBlank() || url == "about:blank") return
+                    evaluateOnVideo(INSTALL_HLS_TIME_MAP_JS)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (!isActive || url.isNullOrBlank() || url == "about:blank") return
+                    evaluateOnVideo(INSTALL_HLS_TIME_MAP_JS)
                     scheduleNextPoll(FAST_POLL_INTERVAL_MS)
                 }
 
@@ -979,6 +996,7 @@ class HsEmbedPlayerController(
                         val firstDetection = !hasDetectedVideo
                         hasDetectedVideo = true
                         lastPositionMs = state.positionMs
+                        lastMappedPositionMs = state.mappedPositionMs
                         lastDurationMs = state.durationMs
                         val wasPaused = lastIsPaused
                         lastIsPaused = state.isPaused
@@ -1011,7 +1029,7 @@ class HsEmbedPlayerController(
                             endedDispatched = false
                         }
 
-                        scheduleNextPoll(STEADY_POLL_INTERVAL_MS)
+                        scheduleNextPoll(if (aiDubActive) AI_ACTIVE_POLL_INTERVAL_MS else STEADY_POLL_INTERVAL_MS)
                     }
                 }
             }
@@ -1091,6 +1109,7 @@ class HsEmbedPlayerController(
         private const val VERIFYING_POLL_INTERVAL_MS = 300L
         private const val AD_SKIP_POLL_INTERVAL_MS = 200L
         private const val FAST_POLL_INTERVAL_MS = 350L
+        private const val AI_ACTIVE_POLL_INTERVAL_MS = 250L
         private const val STEADY_POLL_INTERVAL_MS = 1_000L
         private const val TOP_BAR_AUTO_HIDE_MS = 4_000L
         private const val SEEK_STEP_MS = 10_000L
@@ -1256,7 +1275,347 @@ class HsEmbedPlayerController(
                 if (v.seeking) return '';
                 var seekCompleted = v.__hsHistorySeekCompleted ? 1 : 0;
                 v.__hsHistorySeekCompleted = false;
-                return [Math.floor(v.currentTime * 1000), Math.floor(v.duration * 1000), v.paused ? 1 : 0, v.ended ? 1 : 0, seekCompleted].join(',');
+                var mappedMs = (typeof window.__hsMapVideoTime === 'function')
+                    ? Math.floor(window.__hsMapVideoTime(v.currentTime) * 1000)
+                    : -1;
+                return [Math.floor(v.currentTime * 1000), Math.floor(v.duration * 1000), v.paused ? 1 : 0, v.ended ? 1 : 0, seekCompleted, mappedMs].join(',');
+            })();
+            """.trimIndent()
+
+        internal val INSTALL_HLS_TIME_MAP_JS =
+            """
+            (function(){
+                if (window.__hsTimeMapInstalled) return;
+                window.__hsTimeMapInstalled = true;
+                var m3u8SegList = [];
+                var m3u8SegMap = new Map();
+                var recentAppends = [];
+                var ccOffsetMap = new Map();
+                var anchorBySegIdx = new Map();
+                var sbMetaMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+                var activeSig = '';
+                var lastRawSec = NaN;
+                var lastMappedSec = NaN;
+
+                function segTailKey(rawUrl) {
+                    try {
+                        var u = new URL(String(rawUrl || ''), window.location.href);
+                        var parts = u.pathname.split('/').filter(Boolean);
+                        if (parts.length >= 2 && !/^(?:hls|\d+kb)$/i.test(parts[parts.length - 2])) {
+                            return (parts[parts.length - 2] + '/' + parts[parts.length - 1]).toLowerCase();
+                        }
+                        return (parts[parts.length - 1] || u.pathname).toLowerCase();
+                    } catch (_e) {
+                        return String(rawUrl || '').split('/').slice(-1)[0].split('?')[0].toLowerCase();
+                    }
+                }
+                function isAdSegUrl(abs) {
+                    return /\/v\d+\/[a-f0-9]{16,}\/segment_\d+\.ts(?:\?|$)/i.test(abs) || /(?:^|\/)(?:adjump|ads?)\//i.test(abs);
+                }
+                function parsePlaylist(text, baseUrl) {
+                    if (!text || text.indexOf('#EXTINF:') === -1) return;
+                    var lines = String(text).split(/\r?\n/);
+                    var dur = 4.0, elapsed = 0, cc = 0, list = [];
+                    for (var i = 0; i < lines.length; i++) {
+                        var line = lines[i].trim();
+                        if (!line) continue;
+                        if (line === '#EXT-X-DISCONTINUITY') { cc += 1; continue; }
+                        if (line.indexOf('#EXTINF:') === 0) {
+                            var v = parseFloat(line.slice(8).split(',')[0]);
+                            if (isFinite(v) && v > 0) dur = v;
+                            continue;
+                        }
+                        if (line.charAt(0) === '#') continue;
+                        var abs = line;
+                        try { abs = new URL(line, baseUrl || window.location.href).href; } catch (_e) {}
+                        if (isAdSegUrl(abs)) continue;
+                        list.push({ index: list.length, key: segTailKey(abs), start: elapsed, end: elapsed + dur, duration: dur, cc: cc, pts0: NaN });
+                        elapsed += dur;
+                    }
+                    if (!list.length) return;
+                    var sig = list.length + '|' + list[0].key + '|' + list[list.length - 1].key;
+                    if (sig === activeSig) return;
+                    activeSig = sig;
+                    m3u8SegList = list;
+                    m3u8SegMap.clear();
+                    recentAppends = [];
+                    ccOffsetMap.clear();
+                    anchorBySegIdx.clear();
+                    lastRawSec = NaN;
+                    lastMappedSec = NaN;
+                    for (var k = 0; k < list.length; k++) m3u8SegMap.set(list[k].key, list[k]);
+                }
+                function parseTsPts(ab) {
+                    var b = ab instanceof Uint8Array ? ab : new Uint8Array(ab || 0);
+                    if (b.length < 188) return NaN;
+                    var startOff = -1;
+                    var scanMax = Math.min(4096, b.length - 188);
+                    for (var s = 0; s <= scanMax; s++) {
+                        if (b[s] === 0x47 && (s + 188 >= b.length || b[s + 188] === 0x47)) {
+                            startOff = s;
+                            break;
+                        }
+                    }
+                    if (startOff < 0) return NaN;
+                    var lim = Math.min(b.length - 188, startOff + 188 * 180);
+                    var audioPts = NaN;
+                    for (var off = startOff; off <= lim; off += 188) {
+                        if (b[off] !== 0x47 || (b[off + 1] & 0x40) === 0) continue;
+                        var afc = (b[off + 3] >>> 4) & 0x03;
+                        var p = off + 4;
+                        if (afc === 2 || afc === 0) continue;
+                        if (afc === 3) { if (p >= off + 188) continue; p += 1 + b[p]; }
+                        if (p + 14 > off + 188) continue;
+                        if (b[p] === 0 && b[p + 1] === 0 && b[p + 2] === 1 && (b[p + 7] & 0x80) !== 0) {
+                            var sid = b[p + 3];
+                            var pts = (((b[p + 9] & 0x0e) * 536870912) + (b[p + 10] * 4194304) + ((b[p + 11] & 0xfe) * 16384) + (b[p + 12] * 128) + ((b[p + 13] & 0xfe) >>> 1)) / 90000;
+                            if (sid >= 0xe0 && sid <= 0xef) return pts;
+                            if (sid >= 0xc0 && sid <= 0xdf && !isFinite(audioPts)) audioPts = pts;
+                        }
+                    }
+                    return audioPts;
+                }
+                function parseMp4Boxes(u8) {
+                    var out = {};
+                    function walk(s, e) {
+                        var off = s;
+                        while (off + 8 <= e) {
+                            var dv = new DataView(u8.buffer, u8.byteOffset + off, e - off);
+                            var sz = dv.getUint32(0);
+                            var tp = String.fromCharCode(u8[off + 4], u8[off + 5], u8[off + 6], u8[off + 7]);
+                            var hdr = 8;
+                            if (sz === 1) { if (off + 16 > e) break; sz = dv.getUint32(8) * 4294967296 + dv.getUint32(12); hdr = 16; }
+                            else if (sz === 0) sz = e - off;
+                            if (!isFinite(sz) || sz < hdr || off + sz > e) break;
+                            if (tp === 'moov' || tp === 'trak' || tp === 'mdia' || tp === 'moof' || tp === 'traf') walk(off + hdr, off + sz);
+                            else if (tp === 'hdlr' && sz >= hdr + 12) out.handler = String.fromCharCode(u8[off + hdr + 8], u8[off + hdr + 9], u8[off + hdr + 10], u8[off + hdr + 11]);
+                            else if (tp === 'mdhd') {
+                                var ver = u8[off + hdr];
+                                if (ver === 1 && sz >= hdr + 24) out.timescale = dv.getUint32(hdr + 20);
+                                else if (ver === 0 && sz >= hdr + 16) out.timescale = dv.getUint32(hdr + 12);
+                            } else if (tp === 'tfdt') {
+                                var v2 = u8[off + hdr];
+                                if (v2 === 1 && sz >= hdr + 12) out.tfdt = dv.getUint32(hdr + 4) * 4294967296 + dv.getUint32(hdr + 8);
+                                else if (v2 === 0 && sz >= hdr + 8) out.tfdt = dv.getUint32(hdr + 4);
+                            }
+                            off += sz;
+                        }
+                    }
+                    try { walk(0, u8.byteLength); } catch (_e) {}
+                    return out;
+                }
+                function reconcile() {
+                    for (var i = 0; i < m3u8SegList.length; i++) {
+                        var seg = m3u8SegList[i];
+                        if (!isFinite(seg.pts0)) continue;
+                        for (var j = recentAppends.length - 1; j >= 0; j--) {
+                            var ap = recentAppends[j];
+                            var diff = seg.pts0 - ap.tfdtSec;
+                            if (diff >= -0.08 && diff <= 0.45) { ccOffsetMap.set(seg.cc, ap.tsOff); break; }
+                        }
+                    }
+                    for (var k = 0; k < m3u8SegList.length; k++) {
+                        var s = m3u8SegList[k];
+                        if (!isFinite(s.pts0) || !ccOffsetMap.has(s.cc)) continue;
+                        var off = ccOffsetMap.get(s.cc);
+                        var p0 = s.pts0 + off;
+                        var nxt = m3u8SegList[k + 1];
+                        var p1 = (nxt && nxt.cc === s.cc && isFinite(nxt.pts0) && nxt.pts0 > s.pts0) ? (nxt.pts0 + off) : (p0 + s.duration);
+                        if (p1 > p0) anchorBySegIdx.set(s.index, { idx: s.index, cc: s.cc, p0: p0, p1: p1, m0: s.start, m1: s.end });
+                    }
+                }
+                if (typeof window.MediaSource === 'function' && window.MediaSource.prototype && window.MediaSource.prototype.addSourceBuffer) {
+                    var origAdd = window.MediaSource.prototype.addSourceBuffer;
+                    window.MediaSource.prototype.addSourceBuffer = function (mime) {
+                        var sb = origAdd.apply(this, arguments);
+                        try { if (sb && !/^audio\//i.test(String(mime || '')) && sbMetaMap) sbMetaMap.set(sb, { timescale: 90000, handler: '' }); } catch (_e) {}
+                        return sb;
+                    };
+                }
+                if (typeof window.SourceBuffer === 'function' && window.SourceBuffer.prototype && window.SourceBuffer.prototype.appendBuffer) {
+                    var origApp = window.SourceBuffer.prototype.appendBuffer;
+                    window.SourceBuffer.prototype.appendBuffer = function (data) {
+                        try {
+                            var st = sbMetaMap && sbMetaMap.get(this);
+                            if (st && data) {
+                                var u8 = data instanceof Uint8Array ? data : (ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data));
+                                var info = parseMp4Boxes(u8);
+                                if (info.timescale > 0) st.timescale = info.timescale;
+                                if (info.handler) st.handler = info.handler;
+                                if (st.handler !== 'soun' && info.tfdt !== undefined) {
+                                    var tfdtSec = info.tfdt / (st.timescale || 90000);
+                                    var tsOff = Number(this.timestampOffset);
+                                    if (isFinite(tfdtSec) && isFinite(tsOff)) {
+                                        recentAppends.push({ tfdtSec: tfdtSec, tsOff: tsOff });
+                                        if (recentAppends.length > 64) recentAppends.shift();
+                                        reconcile();
+                                    }
+                                }
+                            }
+                        } catch (_e) {}
+                        return origApp.apply(this, arguments);
+                    };
+                }
+                if (typeof window.fetch === 'function') {
+                    var origF = window.fetch;
+                    window.fetch = function () {
+                        var reqUrl = (typeof arguments[0] === 'string' || arguments[0] instanceof URL) ? String(arguments[0]) : (arguments[0] && arguments[0].url || '');
+                        var p = origF.apply(this, arguments);
+                        if (reqUrl) p.then(function (r) {
+                            if (!r || !r.ok) return;
+                            var eu = r.url || reqUrl;
+                            if (/\.m3u8(?:\?|$)/i.test(eu) || /\.m3u8(?:\?|$)/i.test(reqUrl)) {
+                                r.clone().text().then(function (t) { parsePlaylist(t, eu); }).catch(function () {});
+                            } else if (m3u8SegMap.has(segTailKey(eu))) {
+                                r.clone().arrayBuffer().then(function (ab) {
+                                    var s = m3u8SegMap.get(segTailKey(eu));
+                                    var pts0 = parseTsPts(ab);
+                                    if (s && isFinite(pts0)) { s.pts0 = pts0; reconcile(); }
+                                }).catch(function () {});
+                            }
+                        }).catch(function () {});
+                        return p;
+                    };
+                }
+                if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+                    var origOpen = window.XMLHttpRequest.prototype.open;
+                    var origSend = window.XMLHttpRequest.prototype.send;
+                    window.XMLHttpRequest.prototype.open = function () {
+                        try { this.__hsUrl = String(arguments[1] || ''); } catch (_e) {}
+                        return origOpen.apply(this, arguments);
+                    };
+                    window.XMLHttpRequest.prototype.send = function () {
+                        var reqUrl = String(this.__hsUrl || '');
+                        if (reqUrl) {
+                            this.addEventListener('load', function () {
+                                try {
+                                    if (this.status < 200 || this.status >= 300) return;
+                                    var eu = this.responseURL || reqUrl;
+                                    if ((!this.responseType || this.responseType === 'text') && typeof this.responseText === 'string' && this.responseText.indexOf('#EXTINF:') !== -1) {
+                                        parsePlaylist(this.responseText, eu);
+                                    } else if (this.responseType === 'arraybuffer' && this.response instanceof ArrayBuffer) {
+                                        if (this.response.byteLength >= 7 && this.response.byteLength < 2 * 1024 * 1024 && typeof TextDecoder === 'function') {
+                                            var headTxt = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(this.response, 0, Math.min(16, this.response.byteLength)));
+                                            if (headTxt.replace(/^\uFEFF/, '').trimStart().indexOf('#EXTM3U') === 0) {
+                                                var plTxt = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(this.response));
+                                                if (plTxt.indexOf('#EXTINF:') !== -1) {
+                                                    parsePlaylist(plTxt, eu);
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        var s = m3u8SegMap.get(segTailKey(eu));
+                                        if (s) {
+                                            var pts0 = parseTsPts(this.response);
+                                            if (isFinite(pts0)) { s.pts0 = pts0; reconcile(); }
+                                        }
+                                    }
+                                } catch (_e) {}
+                            });
+                        }
+                        return origSend.apply(this, arguments);
+                    };
+                }
+                function collectAnchors() {
+                    var cands = [window.hls, window.hlsPlayer, window.player && window.player.hls, window.art && window.art.hls, window.dp && window.dp.plugins && window.dp.plugins.hls];
+                    try { var pv = window.jwplayer && window.jwplayer().getProvider && window.jwplayer().getProvider(); if (pv && (pv.hlsjs || pv.hls)) cands.unshift(pv.hlsjs || pv.hls); } catch (_e) {}
+                    try { var v = document.querySelector('video'); if (v && (v.hls || v._hls || v.hlsjs)) cands.push(v.hls || v._hls || v.hlsjs); } catch (_e) {}
+                    for (var i = 0; i < cands.length; i++) {
+                        var h = cands[i];
+                        var lvls = h && h.levels;
+                        if (!Array.isArray(lvls) || !lvls.length) continue;
+                        var lvlIdx = (typeof h.currentLevel === 'number' && h.currentLevel >= 0) ? h.currentLevel : ((typeof h.loadLevel === 'number' && h.loadLevel >= 0) ? h.loadLevel : 0);
+                        var frags = (lvls[lvlIdx] && lvls[lvlIdx].details && lvls[lvlIdx].details.fragments) || null;
+                        if (!frags || !frags.length) {
+                            for (var li = 0; li < lvls.length; li++) {
+                                if (lvls[li] && lvls[li].details && Array.isArray(lvls[li].details.fragments) && lvls[li].details.fragments.length) {
+                                    frags = lvls[li].details.fragments;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!Array.isArray(frags) || !frags.length) continue;
+                        if (!m3u8SegMap.size) {
+                            var el = 0, cc0 = 0;
+                            for (var f0 = 0; f0 < frags.length; f0++) {
+                                var fr0 = frags[f0];
+                                if (!fr0 || !(fr0.duration > 0)) continue;
+                                var u0 = fr0.url || fr0.relurl || '';
+                                if (isAdSegUrl(u0)) continue;
+                                var k0 = segTailKey(u0);
+                                m3u8SegMap.set(k0, { index: f0, key: k0, start: el, end: el + fr0.duration, duration: fr0.duration, cc: fr0.cc || cc0 });
+                                el += fr0.duration;
+                            }
+                        }
+                        var out = [];
+                        for (var f = 0; f < frags.length; f++) {
+                            var fr = frags[f];
+                            if (!fr || !isFinite(fr.start) || !(fr.duration > 0)) continue;
+                            var ms = m3u8SegMap.get(segTailKey(fr.url || fr.relurl || ''));
+                            if (!ms) continue;
+                            out.push({ idx: ms.index, cc: ms.cc, p0: fr.start, p1: fr.start + fr.duration, m0: ms.start, m1: ms.end });
+                        }
+                        if (out.length) return out;
+                    }
+                    return Array.from(anchorBySegIdx.values()).sort(function (a, b) { return a.p0 - b.p0; });
+                }
+                window.__hsMapVideoTime = function (rawT) {
+                    var t = Math.max(0, Number(rawT) || 0);
+                    var anchors = collectAnchors();
+                    if (!anchors.length) {
+                        lastRawSec = t;
+                        return -1;
+                    }
+                    var hits = [];
+                    for (var i = 0; i < anchors.length; i++) {
+                        var a = anchors[i];
+                        if (t >= a.p0 - 0.08 && t <= a.p1 + 0.08) hits.push(a);
+                    }
+                    var smoothStep = isFinite(lastRawSec) && Math.abs(t - lastRawSec) <= 4.0;
+                    var hint = (smoothStep && isFinite(lastMappedSec)) ? lastMappedSec : NaN;
+                    lastRawSec = t;
+                    if (hits.length) {
+                        var bestMapped = hits[0].m0;
+                        if (hits.length === 1 || !isFinite(hint)) {
+                            var h0 = hits[0];
+                            var pSpan0 = Math.max(0.1, h0.p1 - h0.p0);
+                            var ratio0 = Math.max(0, Math.min(1, (t - h0.p0) / pSpan0));
+                            bestMapped = Math.max(0, h0.m0 + ratio0 * (h0.m1 - h0.m0));
+                        } else {
+                            var bestScore = Infinity;
+                            for (var hi = 0; hi < hits.length; hi++) {
+                                var hh = hits[hi];
+                                var pSpan = Math.max(0.1, hh.p1 - hh.p0);
+                                var ratio = Math.max(0, Math.min(1, (t - hh.p0) / pSpan));
+                                var mp = Math.max(0, hh.m0 + ratio * (hh.m1 - hh.m0));
+                                var sc = Math.abs(mp - hint) + (mp < hint - 0.5 ? 2.0 : 0);
+                                if (sc < bestScore) { bestScore = sc; bestMapped = mp; }
+                            }
+                        }
+                        lastMappedSec = bestMapped;
+                        return bestMapped;
+                    }
+                    var aPrev = null, aNext = null, best = null, bestDist = Infinity;
+                    for (var j = 0; j < anchors.length; j++) {
+                        var c = anchors[j];
+                        if (c.p1 < t && (!aPrev || c.p1 > aPrev.p1)) aPrev = c;
+                        if (c.p0 > t && (!aNext || c.p0 < aNext.p0)) aNext = c;
+                        var d = t < c.p0 ? (c.p0 - t) : (t > c.p1 ? (t - c.p1) : 0);
+                        if (d < bestDist) { bestDist = d; best = c; }
+                    }
+                    if (aPrev && aNext && (aNext.p0 - aPrev.p1) <= 25.0 && aPrev.cc === aNext.cc) {
+                        var span = Math.max(0.05, aNext.p0 - aPrev.p1);
+                        var r = Math.max(0, Math.min(1, (t - aPrev.p1) / span));
+                        var gapMapped = Math.max(0, aPrev.m1 + r * (aNext.m0 - aPrev.m1));
+                        lastMappedSec = gapMapped;
+                        return gapMapped;
+                    }
+                    if (!best || bestDist > 90.0) return t;
+                    var drift = t < best.p0 ? (best.p0 - best.m0) : (best.p1 - best.m1);
+                    var extMapped = Math.max(0, t - drift);
+                    lastMappedSec = extMapped;
+                    return extMapped;
+                };
             })();
             """.trimIndent()
     }

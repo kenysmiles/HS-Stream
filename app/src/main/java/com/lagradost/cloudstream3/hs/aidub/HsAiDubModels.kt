@@ -117,6 +117,9 @@ data class HsAiSubtitleCue(
     val audioReady: Boolean = false,
     val audioUrl: String? = null,
     val silentCue: Boolean = false,
+    val cueId: String = "",
+    val audioDurationSec: Double = 0.0,
+    val recommendedRate: Float = 1.0f,
 )
 
 data class HsAiRelayBatch(

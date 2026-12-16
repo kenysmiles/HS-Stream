@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -58,9 +59,12 @@ class HsAiNarrationController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val dubAudioPlayer = HsDubAudioPlayer(appContext) {
+    private val dubAudioPlayer = HsDubAudioPlayer(appContext) { speaking ->
         // Uniform volume is applied immediately while dubbing is active rather than pumping per cue.
         applyConfiguredOriginalVolume()
+        if (!speaking && movieSettings.dubEnabled && host.isPlaying()) {
+            mainHandler.post { onPlaybackTick() }
+        }
     }
     private val hlsTimeMapper = HsAiHlsTimeMapper()
 
@@ -827,6 +831,11 @@ class HsAiNarrationController(
                         expectedVoice == effectiveVoiceId() &&
                         expectedEmotion == movieSettings.emotionMode.wireValue
                     ) {
+                        if (cue.audioDurationSec <= 0.0) {
+                            withContext(Dispatchers.IO) {
+                                dubAudioPlayer.probeAudioDurationSec(file)
+                            }
+                        }
                         audioFilesByKey[key] = file
                     }
                 } finally {
@@ -843,28 +852,12 @@ class HsAiNarrationController(
     }
 
     private fun computeCueTriggerStart(cue: HsAiSubtitleCue, cueIdx: Int, audioFile: File?): Double {
-        val start = cue.startSec
-        if (audioFile == null || cue.silentCue) return start
-        val audioDur = dubAudioPlayer.probeAudioDurationSec(audioFile)
-        if (audioDur <= 0.1) return start
-
-        val prev = if (cueIdx > 0) cues[cueIdx - 1] else null
-        val prevEnd = prev?.let { maxOf(it.endSec, it.startSec) } ?: 0.0
-        val availBefore = maxOf(0.0, start - (prevEnd + MIN_TURN_GAP_SEC))
-        if (availBefore < 0.05) return start
-
-        val nextCue = if (cueIdx + 1 < cues.size) cues[cueIdx + 1] else null
-        val cueEnd = maxOf(start + 0.2, cue.endSec)
-        val ownTargetSlot = if (nextCue != null) {
-            maxOf(0.5, minOf(cueEnd - start + 0.35, nextCue.startSec - start - MIN_TURN_GAP_SEC))
+        val probed = if (cue.audioDurationSec <= 0.05 && audioFile != null) {
+            dubAudioPlayer.probeAudioDurationSec(audioFile)
         } else {
-            maxOf(0.5, cueEnd - start + 0.35)
+            0.0
         }
-        val overflow = audioDur - ownTargetSlot
-        if (overflow <= 0.05) return start
-
-        val preShift = minOf(MAX_PRE_SHIFT_SEC, availBefore, overflow)
-        return maxOf(0.0, start - preShift)
+        return computeCueTriggerStart(cues, cueIdx, cue, probed)
     }
 
     private fun onPlaybackTick() {
@@ -1020,7 +1013,26 @@ class HsAiNarrationController(
 
             val cueKey = audioCacheKey(cue)
             val cachedFile = audioFilesByKey[cueKey] ?: continue
-            val nextStart = if (idx + 1 < cues.size) cues[idx + 1].startSec else null
+            val backlogQueueSize = dueCues.count { (_, dc) ->
+                dc !== cue &&
+                    !dc.silentCue &&
+                    !playedCueKeys.contains(cueIdentityKey(dc)) &&
+                    audioFilesByKey.containsKey(audioCacheKey(dc))
+            }
+            val clipDur = if (cue.audioDurationSec > 0.05) {
+                cue.audioDurationSec
+            } else {
+                dubAudioPlayer.probeAudioDurationSec(cachedFile)
+            }
+            val targetSpeed = computeAdaptiveDubSpeed(
+                cues = cues,
+                cueIdx = idx,
+                cue = cue,
+                clipDurSec = clipDur,
+                currentVideoSec = effectiveSec,
+                backlogQueueSize = backlogQueueSize,
+                baseVideoSpeed = host.playbackSpeed(),
+            )
             playedCueKeys.add(idKey)
             lastCueSpokenKey = cueKey
             lastSpokenAudioUrl = cue.audioUrl
@@ -1029,10 +1041,12 @@ class HsAiNarrationController(
             dubAudioPlayer.playCue(
                 file = cachedFile,
                 cue = cue,
-                currentVideoSec = effectiveSec,
-                nextCueStartSec = nextStart,
-                baseVideoSpeed = host.playbackSpeed(),
+                targetSpeed = targetSpeed,
+                knownClipDurSec = clipDur,
             )
+            val nextCue = cues.getOrNull(idx + 1)
+            val nextFile = nextCue?.let { audioFilesByKey[audioCacheKey(it)] }
+            dubAudioPlayer.preloadNextCue(nextFile)
             break
         }
     }
@@ -1241,13 +1255,171 @@ class HsAiNarrationController(
         private const val SEEK_DEBOUNCE_MS = 220L
         private const val SEEK_LOW_BUFFER_SEC = 15.0
         private const val HEALTHY_BUFFER_AHEAD_SEC = 25.0
-        internal const val MAX_PRE_SHIFT_SEC = 0.0
+        internal const val MAX_PRE_SHIFT_SEC = 0.20
         private const val MIN_TURN_GAP_SEC = 0.04
         private const val MAX_DRIFT_SEC = 6.0
         private const val CUE_OVERFLOW_TOLERANCE_SEC = 2.4
 
         internal fun companionCueIdentityKey(cue: HsAiSubtitleCue): String =
-            "${cue.startSec}:${cue.endSec}"
+            cue.cueId.takeIf { it.isNotBlank() } ?: "${cue.startSec}:${cue.endSec}"
+
+        internal fun computeCueTriggerStart(
+            cues: List<HsAiSubtitleCue>,
+            cueIdx: Int,
+            cue: HsAiSubtitleCue,
+            probedAudioDurSec: Double = 0.0,
+        ): Double {
+            val start = cue.startSec
+            if (cue.silentCue) return start
+            val audioDur = when {
+                cue.audioDurationSec > 0.05 -> cue.audioDurationSec
+                probedAudioDurSec > 0.05 -> probedAudioDurSec
+                else -> 0.0
+            }
+            if (audioDur <= 0.1) return start
+
+            val prev = if (cueIdx > 0) cues[cueIdx - 1] else null
+            val prevEnd = prev?.let { maxOf(it.endSec, it.startSec) } ?: 0.0
+            val availBefore = maxOf(0.0, start - (prevEnd + MIN_TURN_GAP_SEC))
+            if (availBefore < 0.05) return start
+
+            val nextCue = if (cueIdx + 1 < cues.size) cues[cueIdx + 1] else null
+            val cueEnd = maxOf(start + 0.2, cue.endSec)
+            val ownTargetSlot = if (nextCue != null) {
+                maxOf(0.5, minOf(cueEnd - start + 0.35, nextCue.startSec - start - MIN_TURN_GAP_SEC))
+            } else {
+                maxOf(0.5, cueEnd - start + 0.35)
+            }
+            val singleOverflow = audioDur - ownTargetSlot
+
+            var chainAudioDur = audioDur
+            var lastCue = cue
+            if (cueIdx >= 0) {
+                var k = cueIdx + 1
+                var chainCount = 1
+                while (k < cues.size && chainCount < 3) {
+                    val nextC = cues[k]
+                    if (nextC.startSec - lastCue.endSec > 0.40) break
+                    val nextDur = if (nextC.audioDurationSec > 0.05) {
+                        nextC.audioDurationSec
+                    } else {
+                        maxOf(0.5, nextC.endSec - nextC.startSec)
+                    }
+                    chainAudioDur += MIN_TURN_GAP_SEC + nextDur
+                    lastCue = nextC
+                    chainCount++
+                    k++
+                }
+            }
+            val lastEnd = maxOf(start + 0.2, lastCue.endSec)
+            val chainOverflow = chainAudioDur - (lastEnd - start)
+            val overflow = maxOf(singleOverflow, chainOverflow)
+            if (overflow <= 0.05) return start
+
+            val preShift = minOf(MAX_PRE_SHIFT_SEC, availBefore, overflow)
+            return maxOf(0.0, start - preShift)
+        }
+
+        internal fun computeAdaptiveDubSpeed(
+            cues: List<HsAiSubtitleCue>,
+            cueIdx: Int,
+            cue: HsAiSubtitleCue,
+            clipDurSec: Double,
+            currentVideoSec: Double,
+            backlogQueueSize: Int = 0,
+            baseVideoSpeed: Float = 1.0f,
+        ): Float {
+            val nextCue = if (cueIdx + 1 < cues.size) cues[cueIdx + 1] else null
+            val slotEnd = nextCue?.let { maxOf(cue.endSec, it.startSec - MIN_TURN_GAP_SEC) }
+                ?: maxOf(cue.endSec + 0.65, cue.startSec + 1.0)
+            val availSlot = maxOf(0.32, slotEnd - currentVideoSec)
+            val slotDuration = maxOf(0.45, slotEnd - minOf(cue.startSec, currentVideoSec))
+            val effectiveSlot = if (currentVideoSec > cue.startSec + 0.05) {
+                availSlot
+            } else {
+                maxOf(0.32, minOf(slotDuration, availSlot))
+            }
+            val fallbackWords = cue.textVi.trim().split(Regex("""\s+""")).count { it.isNotEmpty() }
+            val audioDuration = when {
+                clipDurSec > 0.05 -> clipDurSec
+                cue.audioDurationSec > 0.05 -> cue.audioDurationSec
+                else -> maxOf(1.0, fallbackWords * 0.35)
+            }
+
+            var chainRate = 1.0
+            if (cueIdx >= 0 && cueIdx < cues.size) {
+                var chainAudio = audioDuration
+                var lastC = cue
+                var chainCount = 1
+                var k = cueIdx + 1
+                while (k < cues.size && chainCount < 3) {
+                    val nc = cues[k]
+                    val gap = nc.startSec - lastC.endSec
+                    if (gap > 0.40) break
+                    val estDur = if (nc.audioDurationSec > 0.05) {
+                        nc.audioDurationSec
+                    } else {
+                        maxOf(0.45, nc.endSec - nc.startSec)
+                    }
+                    chainAudio += MIN_TURN_GAP_SEC + estDur
+                    lastC = nc
+                    chainCount++
+                    k++
+                }
+                if (chainCount >= 2) {
+                    val chainStart = maxOf(minOf(cue.startSec, currentVideoSec), currentVideoSec)
+                    val nextAfterChain = if (cueIdx + chainCount < cues.size) cues[cueIdx + chainCount] else null
+                    val chainEnd = nextAfterChain?.let { maxOf(lastC.endSec, it.startSec - MIN_TURN_GAP_SEC) }
+                        ?: maxOf(lastC.endSec + 0.45, chainStart + 0.8)
+                    val chainSpan = maxOf(0.45, chainEnd - chainStart)
+                    if (chainAudio > chainSpan) {
+                        chainRate = chainAudio / chainSpan
+                    }
+                }
+            }
+
+            val backlogDelay = maxOf(0.0, currentVideoSec - cue.startSec)
+            val hasTightNext = nextCue != null && (nextCue.startSec - cue.endSec) <= 0.85
+            val recRate = cue.recommendedRate.takeIf { it.isFinite() && it > 1.0f } ?: 1.0f
+            val hasRecFloor = recRate > 1.0f && backlogDelay < 1.2
+
+            val relRate: Double = if (
+                audioDuration <= effectiveSlot + 0.12 &&
+                chainRate <= 1.04 &&
+                backlogDelay < 0.8 &&
+                backlogQueueSize < 2 &&
+                !hasRecFloor
+            ) {
+                1.0
+            } else {
+                var cap: Double
+                var desired: Double
+                if (backlogDelay < 0.8 && backlogQueueSize < 2) {
+                    if (hasTightNext && (audioDuration > effectiveSlot + 0.05 || chainRate > 1.04)) {
+                        cap = 1.42
+                        desired = maxOf(audioDuration / effectiveSlot, chainRate)
+                    } else {
+                        cap = 1.16
+                        desired = maxOf(audioDuration / (effectiveSlot + if (hasTightNext) 0.0 else 0.25), chainRate)
+                    }
+                } else if (backlogDelay < 2.2 && backlogQueueSize < 4) {
+                    cap = 1.48
+                    desired = maxOf(audioDuration / effectiveSlot, chainRate, 1.15)
+                } else if (backlogDelay < 4.5 && backlogQueueSize < 6) {
+                    cap = 1.53
+                    desired = maxOf(audioDuration / effectiveSlot, chainRate, 1.24)
+                } else {
+                    cap = 1.58
+                    desired = maxOf(audioDuration / effectiveSlot, chainRate, 1.32)
+                }
+                if (hasRecFloor) {
+                    cap = maxOf(cap, minOf(1.58, recRate.toDouble()))
+                    desired = maxOf(desired, recRate.toDouble())
+                }
+                minOf(cap, maxOf(1.0, desired))
+            }
+            return (relRate.toFloat() * baseVideoSpeed.coerceIn(0.75f, 1.6f)).coerceIn(0.8f, 1.75f)
+        }
 
         internal fun shouldTreatAsSeekJump(
             rawSec: Double,
@@ -1308,14 +1480,27 @@ class HsAiNarrationController(
             if (incoming.isEmpty()) return
             for (nc in incoming) {
                 val ncNorm = normalizeSubtitleForDedup(nc.textVi)
-                val existingIdx = target.indexOfFirst { old ->
-                    val sameTiming = kotlin.math.abs(old.startSec - nc.startSec) < 0.25 &&
-                        kotlin.math.abs(old.endSec - nc.endSec) < 0.45
-                    val extendedBoundarySameText = ncNorm.isNotEmpty() &&
-                        normalizeSubtitleForDedup(old.textVi) == ncNorm &&
-                        (kotlin.math.abs(old.startSec - nc.startSec) < 0.35 ||
-                            (minOf(old.endSec, nc.endSec) - maxOf(old.startSec, nc.startSec) > 0.25))
-                    sameTiming || extendedBoundarySameText
+                val existingIdx = if (nc.cueId.isNotBlank()) {
+                    val byId = target.indexOfFirst { it.cueId == nc.cueId }
+                    if (byId >= 0) byId else target.indexOfFirst { old ->
+                        val sameTiming = kotlin.math.abs(old.startSec - nc.startSec) < 0.25 &&
+                            kotlin.math.abs(old.endSec - nc.endSec) < 0.45
+                        val extendedBoundarySameText = ncNorm.isNotEmpty() &&
+                            normalizeSubtitleForDedup(old.textVi) == ncNorm &&
+                            (kotlin.math.abs(old.startSec - nc.startSec) < 0.35 ||
+                                (minOf(old.endSec, nc.endSec) - maxOf(old.startSec, nc.startSec) > 0.25))
+                        sameTiming || extendedBoundarySameText
+                    }
+                } else {
+                    target.indexOfFirst { old ->
+                        val sameTiming = kotlin.math.abs(old.startSec - nc.startSec) < 0.25 &&
+                            kotlin.math.abs(old.endSec - nc.endSec) < 0.45
+                        val extendedBoundarySameText = ncNorm.isNotEmpty() &&
+                            normalizeSubtitleForDedup(old.textVi) == ncNorm &&
+                            (kotlin.math.abs(old.startSec - nc.startSec) < 0.35 ||
+                                (minOf(old.endSec, nc.endSec) - maxOf(old.startSec, nc.startSec) > 0.25))
+                        sameTiming || extendedBoundarySameText
+                    }
                 }
                 if (existingIdx >= 0) {
                     val old = target[existingIdx]
@@ -1323,6 +1508,9 @@ class HsAiNarrationController(
                     val mergedCue = nc.copy(
                         startSec = minOf(old.startSec, nc.startSec),
                         endSec = maxOf(old.endSec, nc.endSec),
+                        cueId = nc.cueId.ifBlank { old.cueId },
+                        audioDurationSec = if (nc.audioDurationSec > 0.05) nc.audioDurationSec else old.audioDurationSec,
+                        recommendedRate = if (nc.recommendedRate > 1.0f) nc.recommendedRate else old.recommendedRate,
                     )
                     target[existingIdx] = mergedCue
                     if (wasPlayed) {

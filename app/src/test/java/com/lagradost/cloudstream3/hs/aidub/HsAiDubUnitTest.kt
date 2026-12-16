@@ -344,7 +344,291 @@ class HsAiDubUnitTest {
                 lastSpokenEndSec = 12.0,
             ),
         )
-        assertEquals(0.0, HsAiNarrationController.MAX_PRE_SHIFT_SEC, 0.0001)
+        assertEquals(0.20, HsAiNarrationController.MAX_PRE_SHIFT_SEC, 0.0001)
+    }
+
+    @Test
+    fun narrationController_adaptiveSpeedCueIdAnd20MinuteMultiSpeakerStressTest() {
+        // 1. cueId identity key and merge preservation
+        val c1 = HsAiSubtitleCue(
+            index = 1,
+            startSec = 5.0,
+            endSec = 6.2,
+            textVi = "Khoan đã!",
+            audioReady = true,
+            audioUrl = "/api/audio/k1.mp3",
+            cueId = "c_101",
+            audioDurationSec = 1.4,
+            recommendedRate = 1.18f,
+        )
+        assertEquals("c_101", HsAiNarrationController.companionCueIdentityKey(c1))
+        val target = mutableListOf(c1)
+        val playedSet = hashSetOf("c_101")
+        HsAiNarrationController.mergeIncomingCuesInto(
+            target,
+            listOf(c1.copy(endSec = 7.4, audioDurationSec = 0.0, recommendedRate = 1.0f)),
+            playedSet,
+        )
+        assertEquals(1, target.size)
+        assertEquals("c_101", target[0].cueId)
+        assertEquals(7.4, target[0].endSec, 0.01)
+        assertEquals(1.4, target[0].audioDurationSec, 0.01)
+        assertEquals(1.18f, target[0].recommendedRate, 0.01f)
+        assertTrue(playedSet.contains("c_101"))
+
+        // 2. Unit checks for computeAdaptiveDubSpeed & computeCueTriggerStart
+        val tightList = listOf(
+            HsAiSubtitleCue(1, 10.0, 11.1, "Đi mau lên!", audioReady = true, audioUrl = "/a1.mp3", cueId = "t1", audioDurationSec = 1.45),
+            HsAiSubtitleCue(2, 11.2, 12.2, "Không kịp rồi!", audioReady = true, audioUrl = "/a2.mp3", cueId = "t2", audioDurationSec = 1.35),
+            HsAiSubtitleCue(3, 12.3, 13.4, "Chạy hướng này!", audioReady = true, audioUrl = "/a3.mp3", cueId = "t3", audioDurationSec = 1.40),
+        )
+        val tightSpeed = HsAiNarrationController.computeAdaptiveDubSpeed(
+            cues = tightList,
+            cueIdx = 0,
+            cue = tightList[0],
+            clipDurSec = 1.45,
+            currentVideoSec = 10.0,
+            backlogQueueSize = 0,
+            baseVideoSpeed = 1.0f,
+        )
+        assertTrue("Expected tight multi-speaker speed in 1.20..1.42, got $tightSpeed", tightSpeed in 1.20f..1.42f)
+
+        val preTrigger = HsAiNarrationController.computeCueTriggerStart(tightList, 0, tightList[0])
+        assertEquals(9.80, preTrigger, 0.01)
+
+        val calmList = listOf(
+            HsAiSubtitleCue(1, 20.0, 22.8, "Hôm nay trời rất đẹp.", audioReady = true, audioUrl = "/c1.mp3", cueId = "m1", audioDurationSec = 2.0),
+            HsAiSubtitleCue(2, 26.0, 29.0, "Chúng ta đi dạo nhé.", audioReady = true, audioUrl = "/c2.mp3", cueId = "m2", audioDurationSec = 2.1),
+        )
+        val calmSpeed = HsAiNarrationController.computeAdaptiveDubSpeed(
+            cues = calmList,
+            cueIdx = 0,
+            cue = calmList[0],
+            clipDurSec = 2.0,
+            currentVideoSec = 20.0,
+            backlogQueueSize = 0,
+            baseVideoSpeed = 1.0f,
+        )
+        assertEquals(1.0f, calmSpeed, 0.01f)
+
+        // Catch-up tier escalation
+        val backlogSpeed = HsAiNarrationController.computeAdaptiveDubSpeed(
+            cues = tightList,
+            cueIdx = 0,
+            cue = tightList[0],
+            clipDurSec = 1.8,
+            currentVideoSec = 15.0,
+            backlogQueueSize = 6,
+            baseVideoSpeed = 1.0f,
+        )
+        assertTrue("Expected catch-up speed in 1.45..1.58, got $backlogSpeed", backlogSpeed in 1.45f..1.58f)
+
+        // 3. 20-minute (1200s, 15,000 ticks @ 80ms) multi-speaker virtual-clock stress simulation
+        val timelineCues = ArrayList<HsAiSubtitleCue>()
+        var cursorSec = 2.0
+        var idxCounter = 1
+        val calmIndices = HashSet<Int>()
+
+        // Phase A (0..300s): Calm monologue
+        while (cursorSec < 292.0) {
+            val dur = 2.4 + (idxCounter % 3) * 0.3
+            val audioDur = dur - 0.35
+            val id = idxCounter++
+            calmIndices.add(id)
+            timelineCues += HsAiSubtitleCue(
+                index = id,
+                startSec = cursorSec,
+                endSec = cursorSec + dur,
+                textVi = "Lời dẫn bình tĩnh câu số $id trong đoạn mở đầu.",
+                audioReady = true,
+                audioUrl = "/api/audio/sim_$id.mp3",
+                cueId = "sim_$id",
+                audioDurationSec = audioDur,
+            )
+            cursorSec += dur + 1.4 + (idxCounter % 2) * 0.6
+        }
+
+        // Phase B (300..480s): 180s nonstop 4-speaker rapid argument
+        cursorSec = 300.0
+        while (cursorSec < 478.0) {
+            val slotDur = 1.15 + (idxCounter % 4) * 0.15
+            val audioDur = slotDur * (1.12 + (idxCounter % 3) * 0.08)
+            val id = idxCounter++
+            timelineCues += HsAiSubtitleCue(
+                index = id,
+                startSec = cursorSec,
+                endSec = cursorSec + slotDur,
+                textVi = "Người ${1 + (id % 4)} phản bác nhanh ý $id!",
+                audioReady = true,
+                audioUrl = "/api/audio/sim_$id.mp3",
+                cueId = "sim_$id",
+                audioDurationSec = audioDur,
+            )
+            cursorSec += slotDur + 0.06 + (idxCounter % 3) * 0.04
+        }
+
+        // Phase C (480..720s): Dual-line hardsubs with comfortable + tight transitions
+        cursorSec = 482.0
+        while (cursorSec < 716.0) {
+            val slotDur = 2.1 + (idxCounter % 3) * 0.35
+            val audioDur = slotDur * 1.05
+            val id = idxCounter++
+            timelineCues += HsAiSubtitleCue(
+                index = id,
+                startSec = cursorSec,
+                endSec = cursorSec + slotDur,
+                textVi = "Dòng trên đối đáp, dòng dưới giải thích $id.",
+                audioReady = true,
+                audioUrl = "/api/audio/sim_$id.mp3",
+                cueId = "sim_$id",
+                audioDurationSec = audioDur,
+            )
+            cursorSec += slotDur + if (idxCounter % 2 == 0) 0.15 else 0.75
+        }
+
+        // Phase D (720..960s): 5-speaker rapid bursts alternating with short pauses
+        cursorSec = 720.0
+        while (cursorSec < 956.0) {
+            for (burst in 0 until 5) {
+                if (cursorSec >= 956.0) break
+                val slotDur = 1.05 + (burst % 2) * 0.20
+                val audioDur = slotDur * 1.22
+                val id = idxCounter++
+                timelineCues += HsAiSubtitleCue(
+                    index = id,
+                    startSec = cursorSec,
+                    endSec = cursorSec + slotDur,
+                    textVi = "Nhân vật ${burst + 1} hô lớn $id!",
+                    audioReady = true,
+                    audioUrl = "/api/audio/sim_$id.mp3",
+                    cueId = "sim_$id",
+                    audioDurationSec = audioDur,
+                )
+                cursorSec += slotDur + 0.05
+            }
+            cursorSec += 1.2
+        }
+
+        // Phase E (960..1200s): Calm outro + cues across seek points
+        cursorSec = 962.0
+        while (cursorSec < 1192.0) {
+            val dur = 2.6
+            val audioDur = 2.2
+            val id = idxCounter++
+            calmIndices.add(id)
+            timelineCues += HsAiSubtitleCue(
+                index = id,
+                startSec = cursorSec,
+                endSec = cursorSec + dur,
+                textVi = "Kết thúc bình ổn đoạn $id.",
+                audioReady = true,
+                audioUrl = "/api/audio/sim_$id.mp3",
+                cueId = "sim_$id",
+                audioDurationSec = audioDur,
+            )
+            cursorSec += dur + 1.5
+        }
+
+        val simCues = mutableListOf<HsAiSubtitleCue>()
+        val simPlayed = HashSet<String>()
+        val spokenCounts = HashMap<String, Int>()
+        val startLags = ArrayList<Double>()
+        val calmSpeeds = ArrayList<Float>()
+        var lastUrl: String? = null
+        var lastNorm = ""
+        var lastEnd = -1.0
+        var activeSpeakingUntil = -1.0
+        var nextPushIdx = 0
+        var lastExtensionCueId = ""
+
+        val tickSec = 0.08
+        for (tick in 0 until 15_000) {
+            val nowSec = tick * tickSec
+            // Simulate seek at tick 12_500 (t=1000s -> jump to t=1020s)
+            val effectiveSec = if (tick >= 12_500) nowSec + 20.0 else nowSec
+            if (tick == 12_500) {
+                activeSpeakingUntil = -1.0
+                simPlayed.clear()
+                timelineCues.forEach { c ->
+                    if (c.endSec <= effectiveSec - 0.5) {
+                        simPlayed.add(HsAiNarrationController.companionCueIdentityKey(c))
+                    }
+                }
+            }
+
+            // Stream cues incrementally and test cueId boundary extension
+            while (nextPushIdx < timelineCues.size && timelineCues[nextPushIdx].startSec <= effectiveSec + 30.0) {
+                val c = timelineCues[nextPushIdx++]
+                HsAiNarrationController.mergeIncomingCuesInto(simCues, listOf(c.copy(endSec = c.endSec - 0.1)), simPlayed)
+                if (c.cueId != lastExtensionCueId) {
+                    lastExtensionCueId = c.cueId
+                    HsAiNarrationController.mergeIncomingCuesInto(simCues, listOf(c), simPlayed)
+                }
+            }
+
+            if (effectiveSec < activeSpeakingUntil) continue
+
+            for (i in simCues.indices) {
+                val c = simCues[i]
+                val key = HsAiNarrationController.companionCueIdentityKey(c)
+                if (simPlayed.contains(key)) continue
+                val trigger = if (c.startSec <= effectiveSec) {
+                    c.startSec
+                } else if ((c.startSec - effectiveSec) <= HsAiNarrationController.MAX_PRE_SHIFT_SEC + 0.05) {
+                    HsAiNarrationController.computeCueTriggerStart(simCues, i, c)
+                } else {
+                    Double.POSITIVE_INFINITY
+                }
+                if (trigger > effectiveSec) continue
+
+                if (HsAiNarrationController.isDuplicateBackToBackCue(c, lastUrl, lastNorm, lastEnd)) {
+                    simPlayed.add(key)
+                    continue
+                }
+                val backlogCount = simCues.count { other ->
+                    other !== c &&
+                        !simPlayed.contains(HsAiNarrationController.companionCueIdentityKey(other)) &&
+                        other.startSec <= effectiveSec
+                }
+                val speed = HsAiNarrationController.computeAdaptiveDubSpeed(
+                    cues = simCues,
+                    cueIdx = i,
+                    cue = c,
+                    clipDurSec = c.audioDurationSec,
+                    currentVideoSec = effectiveSec,
+                    backlogQueueSize = backlogCount,
+                    baseVideoSpeed = 1.0f,
+                )
+                simPlayed.add(key)
+                spokenCounts[key] = (spokenCounts[key] ?: 0) + 1
+                startLags += maxOf(0.0, effectiveSec - c.startSec)
+                if (calmIndices.contains(c.index)) {
+                    calmSpeeds += speed
+                }
+                lastUrl = c.audioUrl
+                lastNorm = HsAiNarrationController.normalizeSubtitleForDedup(c.textVi)
+                lastEnd = c.endSec
+                activeSpeakingUntil = effectiveSec + (c.audioDurationSec / speed)
+                break
+            }
+        }
+
+        val expectedSpoken = timelineCues.filter { c ->
+            // Exclude cues skipped during the 1000..1020s forward seek
+            !(c.startSec >= 1000.0 && c.endSec <= 1019.5) && c.startSec <= 1198.0
+        }
+        val droppedCues = expectedSpoken.count { (spokenCounts[it.cueId] ?: 0) == 0 }
+        val duplicateCues = spokenCounts.values.count { it > 1 }
+        val sortedLags = startLags.sorted()
+        val maxStartLagSec = sortedLags.lastOrNull() ?: 0.0
+        val p95StartLagSec = if (sortedLags.isNotEmpty()) sortedLags[((sortedLags.size - 1) * 0.95).toInt()] else 0.0
+        val calmAvgSpeed = if (calmSpeeds.isNotEmpty()) calmSpeeds.sum() / calmSpeeds.size else 1.0f
+
+        assertEquals("Expected 0 dropped cues in 20m stress sim", 0, droppedCues)
+        assertEquals("Expected 0 duplicate cues in 20m stress sim", 0, duplicateCues)
+        assertTrue("Expected maxStartLagSec <= 0.85, got $maxStartLagSec", maxStartLagSec <= 0.85)
+        assertTrue("Expected p95StartLagSec <= 0.35, got $p95StartLagSec", p95StartLagSec <= 0.35)
+        assertTrue("Expected calm avgSpeed <= 1.06f, got $calmAvgSpeed", calmAvgSpeed <= 1.06f)
     }
 
     @Test

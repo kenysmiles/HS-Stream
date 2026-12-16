@@ -10,10 +10,12 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 @OptIn(UnstableApi::class)
 class HsDubAudioPlayer(
@@ -22,29 +24,32 @@ class HsDubAudioPlayer(
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var voicePlayer: ExoPlayer? = null
+    private var primaryPlayer: ExoPlayer? = null
+    private var standbyPlayer: ExoPlayer? = null
+    private var stagedFilePath: String? = null
     private var activeCueKey: String? = null
     private var activeEndSec: Double = 0.0
     private var isSpeakingNow: Boolean = false
-    private var clipDurationMsCache = HashMap<String, Long>()
+    private val clipDurationMsCache = ConcurrentHashMap<String, Long>()
 
     private val safetyReleaseRunnable = Runnable {
         setSpeaking(false)
     }
 
-    private fun ensurePlayer(): ExoPlayer {
-        voicePlayer?.let { return it }
+    private fun createPlayer(): ExoPlayer {
         val attrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
             .build()
-        return ExoPlayer.Builder(appContext)
+        lateinit var created: ExoPlayer
+        created = ExoPlayer.Builder(appContext)
             .setAudioAttributes(attrs, false) // Host player already holds AudioFocus
             .build()
             .apply {
                 volume = 1.0f
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (created !== primaryPlayer) return
                         when (playbackState) {
                             Player.STATE_READY -> {
                                 if (playWhenReady && isPlaying) setSpeaking(true)
@@ -57,51 +62,89 @@ class HsDubAudioPlayer(
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        if (created !== primaryPlayer) return
                         setSpeaking(isPlaying)
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
+                        if (created !== primaryPlayer) return
                         setSpeaking(false)
                     }
                 })
-            }.also { voicePlayer = it }
+            }
+        return created
+    }
+
+    private fun ensurePrimaryPlayer(): ExoPlayer =
+        primaryPlayer ?: createPlayer().also { primaryPlayer = it }
+
+    private fun ensureStandbyPlayer(): ExoPlayer =
+        standbyPlayer ?: createPlayer().also { standbyPlayer = it }
+
+    fun preloadNextCue(file: File?) {
+        if (file == null || !file.isFile || file.length() <= 128L) return
+        val path = file.absolutePath
+        if (stagedFilePath == path && standbyPlayer != null) return
+        val standby = ensureStandbyPlayer()
+        stagedFilePath = path
+        runCatching {
+            standby.playWhenReady = false
+            standby.stop()
+            standby.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            standby.prepare()
+        }.onFailure {
+            stagedFilePath = null
+        }
     }
 
     fun playCue(
         file: File,
         cue: HsAiSubtitleCue,
-        currentVideoSec: Double,
-        nextCueStartSec: Double?,
-        baseVideoSpeed: Float = 1.0f,
+        targetSpeed: Float = 1.0f,
+        knownClipDurSec: Double = 0.0,
     ) {
         if (!file.isFile || file.length() <= 128L) return
-        val key = "${cue.index}:${cue.startSec}:${file.name}"
+        val key = if (cue.cueId.isNotBlank()) "${cue.cueId}:${file.name}" else "${cue.index}:${cue.startSec}:${file.name}"
         if (key == activeCueKey && isSpeakingNow) return
 
         activeCueKey = key
         activeEndSec = cue.endSec
 
-        val clipDurSec = probeAudioDurationSec(file)
-        val maxWindowEnd = nextCueStartSec?.let { minOf(cue.endSec + 1.0, it - 0.05) } ?: (cue.endSec + 1.1)
-        val availSec = maxOf(0.55, maxWindowEnd - currentVideoSec)
-        val fitRate = if (clipDurSec > 0.1) {
-            (clipDurSec / availSec).toFloat().coerceIn(1.0f, 1.30f)
-        } else {
-            1.0f
+        val clipDurSec = when {
+            knownClipDurSec > 0.05 -> knownClipDurSec
+            cue.audioDurationSec > 0.05 -> cue.audioDurationSec
+            else -> probeAudioDurationSec(file)
         }
-        val finalSpeed = (fitRate * baseVideoSpeed.coerceIn(0.75f, 1.6f)).coerceIn(0.8f, 1.65f)
+        val finalSpeed = targetSpeed.coerceIn(0.8f, 1.75f)
+        val path = file.absolutePath
 
-        val player = ensurePlayer()
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-        player.setPlaybackSpeed(finalSpeed)
-        player.prepare()
+        val player: ExoPlayer = if (standbyPlayer != null && stagedFilePath == path) {
+            val prevPrimary = ensurePrimaryPlayer()
+            val readyStandby = standbyPlayer!!
+            runCatching {
+                prevPrimary.playWhenReady = false
+                prevPrimary.stop()
+                prevPrimary.clearMediaItems()
+            }
+            primaryPlayer = readyStandby
+            standbyPlayer = prevPrimary
+            stagedFilePath = null
+            readyStandby
+        } else {
+            ensurePrimaryPlayer().apply {
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                prepare()
+            }
+        }
+
+        player.playbackParameters = PlaybackParameters(finalSpeed, 1.0f)
         player.playWhenReady = true
         player.play()
         setSpeaking(true)
 
         mainHandler.removeCallbacks(safetyReleaseRunnable)
         val guardMs = if (clipDurSec > 0.1) {
-            ((clipDurSec / finalSpeed) * 1000.0).toLong().coerceIn(600L, 20_000L) + 400L
+            ((clipDurSec / finalSpeed) * 1000.0).toLong().coerceIn(450L, 20_000L) + 350L
         } else {
             12_000L
         }
@@ -112,7 +155,8 @@ class HsDubAudioPlayer(
 
     fun pause() {
         mainHandler.removeCallbacks(safetyReleaseRunnable)
-        runCatching { voicePlayer?.pause() }
+        runCatching { primaryPlayer?.pause() }
+        runCatching { standbyPlayer?.playWhenReady = false }
         setSpeaking(false)
     }
 
@@ -121,17 +165,26 @@ class HsDubAudioPlayer(
         if (clearActiveCue) {
             activeCueKey = null
         }
+        stagedFilePath = null
         runCatching {
-            voicePlayer?.stop()
-            voicePlayer?.clearMediaItems()
+            primaryPlayer?.playWhenReady = false
+            primaryPlayer?.stop()
+            primaryPlayer?.clearMediaItems()
+        }
+        runCatching {
+            standbyPlayer?.playWhenReady = false
+            standbyPlayer?.stop()
+            standbyPlayer?.clearMediaItems()
         }
         setSpeaking(false)
     }
 
     fun release() {
         stop(clearActiveCue = true)
-        runCatching { voicePlayer?.release() }
-        voicePlayer = null
+        runCatching { primaryPlayer?.release() }
+        runCatching { standbyPlayer?.release() }
+        primaryPlayer = null
+        standbyPlayer = null
         clipDurationMsCache.clear()
     }
 
@@ -154,7 +207,7 @@ class HsDubAudioPlayer(
             }
         }.getOrDefault(0L)
         if (durMs > 0L) {
-            if (clipDurationMsCache.size > 128) clipDurationMsCache.clear()
+            if (clipDurationMsCache.size > 256) clipDurationMsCache.clear()
             clipDurationMsCache[path] = durMs
         }
         return durMs / 1000.0

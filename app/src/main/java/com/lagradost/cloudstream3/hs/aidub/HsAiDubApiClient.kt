@@ -145,6 +145,10 @@ object HsAiDubApiClient {
             val obj = rawSubs.optJSONObject(i) ?: continue
             val textVi = obj.optString("textVi").ifBlank { obj.optString("text") }.trim()
             if (textVi.isEmpty()) continue
+            val rawDur = obj.optDouble("audioDurationSec", 0.0)
+            val safeDur = if (rawDur.isFinite() && rawDur > 0.0) rawDur else 0.0
+            val rawRate = obj.optDouble("recommendedRate", 1.0)
+            val safeRate = if (rawRate.isFinite() && rawRate >= 0.5) rawRate.toFloat() else 1.0f
             subs += HsAiSubtitleCue(
                 index = obj.optInt("index", i + 1),
                 startSec = obj.optDouble("start", 0.0),
@@ -157,6 +161,9 @@ object HsAiDubApiClient {
                 audioReady = obj.optBoolean("audioReady", false),
                 audioUrl = obj.optString("audioUrl").takeIf { it.isNotBlank() && it != "null" },
                 silentCue = obj.optBoolean("silentCue", false),
+                cueId = obj.optString("cueId").takeIf { it.isNotBlank() && it != "null" }?.trim().orEmpty(),
+                audioDurationSec = safeDur,
+                recommendedRate = safeRate,
             )
         }
         val rawAnchors = json.optJSONArray("hlsSyncAnchors")

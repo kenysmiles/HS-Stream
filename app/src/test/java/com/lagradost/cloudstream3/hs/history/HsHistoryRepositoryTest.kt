@@ -1,6 +1,7 @@
 package com.lagradost.cloudstream3.hs.history
 
 import com.lagradost.cloudstream3.TvType
+import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviderIdentity
 import com.lagradost.cloudstream3.ui.result.ResultEpisode
 import com.lagradost.cloudstream3.ui.result.VideoWatchState
 import kotlinx.coroutines.runBlocking
@@ -112,6 +113,126 @@ class HsHistoryRepositoryTest {
             HsHistoryRepository.stableSyntheticId("builtin://hs-stream/yanhh3d|gia-thien|vietsub"),
         )
     }
+
+    @Test
+    fun `resolveParentId matches Android getLoadResponseIdFromUrl java hashCodes across providers`() {
+        val yanRow = historyRow(
+            providerId = HsBuiltInProviderIdentity.YANHH3D,
+            mediaId = "gia-thien",
+            mediaUrl = "https://yanhh3d.you/gia-thien",
+            parentId = null,
+        )
+        assertEquals("gia-thien".hashCode(), HsHistoryRepository.resolveParentId(yanRow))
+
+        val kkRow = historyRow(
+            providerId = HsBuiltInProviderIdentity.KKPHIM,
+            mediaId = "Tien-Nghich",
+            mediaUrl = "https://phimapi.com/phim/tien-nghich",
+            parentId = null,
+        )
+        assertEquals("phimtien-nghich".hashCode(), HsHistoryRepository.resolveParentId(kkRow))
+
+        val pltRow = historyRow(
+            providerId = HsBuiltInProviderIdentity.PHIMLONGTIENG,
+            mediaId = "phim--phong-sinh-thuy-khoi-long-tieng",
+            mediaUrl = "https://www.baprangtv.com/phim/phong-sinh-thuy-khoi-long-tieng/",
+            parentId = null,
+        )
+        assertEquals(
+            "phimphong-sinh-thuy-khoi-long-tieng".hashCode(),
+            HsHistoryRepository.resolveParentId(pltRow),
+        )
+    }
+
+    @Test
+    fun `findResumeEpisode matches Web-saved YANHH3D history with null parentId and dub server`() {
+        val webRow = historyRow(
+            providerId = HsBuiltInProviderIdentity.YANHH3D,
+            mediaId = "tien-nghich",
+            mediaUrl = "https://yanhh3d.you/tien-nghich",
+            episodeId = "tap-45",
+            dubStatus = "thuyet-minh",
+            season = 2,
+            episode = 45,
+            parentId = null,
+            legacyEpisodeId = null,
+        )
+
+        val epVietsub = yanhh3dEpisode(localId = 1046, epNum = 45, epSlug = "tap-45", dubStatus = "vietsub", season = 1)
+        val epThuyetMinh = yanhh3dEpisode(localId = 200_046, epNum = 45, epSlug = "tap-45", dubStatus = "thuyet-minh", season = 2)
+
+        val matched = HsHistoryRepository.findResumeEpisode(webRow, listOf(epVietsub, epThuyetMinh))
+        assertEquals(200_046, matched?.id)
+        assertEquals(2, matched?.season)
+    }
+
+    private fun historyRow(
+        providerId: String,
+        mediaId: String,
+        mediaUrl: String?,
+        episodeId: String = "tap-1",
+        dubStatus: String = "vietsub",
+        season: Int? = 1,
+        episode: Int? = 1,
+        parentId: Int? = 123,
+        legacyEpisodeId: Int? = null,
+    ) = HsWatchHistory(
+        ownerId = "user-1",
+        stableKey = "$providerId|$mediaId|$dubStatus",
+        schemaVersion = 3,
+        providerId = providerId,
+        mediaId = mediaId,
+        episodeId = episodeId,
+        legacyChannelId = null,
+        dubStatus = dubStatus,
+        season = season,
+        episode = episode,
+        parentId = parentId,
+        legacyEpisodeId = legacyEpisodeId,
+        title = "Phim Test",
+        poster = null,
+        mediaUrl = mediaUrl,
+        tvType = TvType.Anime.name,
+        streamUrl = null,
+        positionMs = 120_000L,
+        durationMs = 600_000L,
+        watchedAt = 1_700_000_000_000L,
+        isCompleted = false,
+        dirty = false,
+    )
+
+    private fun yanhh3dEpisode(
+        localId: Int,
+        epNum: Int,
+        epSlug: String,
+        dubStatus: String,
+        season: Int,
+    ) = ResultEpisode(
+        headerName = "Tiên Nghịch",
+        name = "Tập $epNum",
+        poster = null,
+        episode = epNum,
+        seasonIndex = season,
+        season = season,
+        data = JSONObject()
+            .put("providerId", HsBuiltInProviderIdentity.YANHH3D)
+            .put("mediaId", "tien-nghich")
+            .put("settingsId", "tien-nghich")
+            .put("episodeId", epSlug)
+            .put("dubStatus", dubStatus)
+            .toString(),
+        apiName = "YANHH3D",
+        id = localId,
+        index = 0,
+        position = 0L,
+        duration = 0L,
+        score = null,
+        description = null,
+        isFiller = null,
+        tvType = TvType.Anime,
+        parentId = "tien-nghich".hashCode(),
+        videoWatchState = VideoWatchState.None,
+    )
 
     private fun episode(episodeId: String, localId: Int) = ResultEpisode(
         headerName = "Phim thử nghiệm",

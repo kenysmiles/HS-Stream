@@ -45,6 +45,7 @@ import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
 import com.lagradost.cloudstream3.ui.settings.Globals.isLayout
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class HsEmbedPlayerController(
     private val container: FrameLayout,
@@ -127,6 +128,7 @@ class HsEmbedPlayerController(
 
     private var currentEmbedUrl: String = ""
     private var currentReferer: String = ""
+    private var currentWrapperBaseOrigin: String = ""
     private var pendingStartPositionMs: Long = 0L
     private var appliedInitialSeek: Boolean = false
     private var endedDispatched: Boolean = false
@@ -201,10 +203,24 @@ class HsEmbedPlayerController(
         webView?.let { wv ->
             wv.onResume()
             wv.stopLoading()
-            if (headers.isEmpty()) {
-                wv.loadUrl(currentEmbedUrl)
+            if (HsEmbedPlayback.requiresIframeWrapper(currentEmbedUrl)) {
+                val baseOrigin = currentReferer.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}/" }
+                    ?: "https://www.baprangtv.com/"
+                currentWrapperBaseOrigin = baseOrigin
+                wv.loadDataWithBaseURL(
+                    baseOrigin,
+                    HsEmbedPlayback.buildIframeWrapperHtml(currentEmbedUrl),
+                    "text/html",
+                    "UTF-8",
+                    null,
+                )
             } else {
-                wv.loadUrl(currentEmbedUrl, headers)
+                currentWrapperBaseOrigin = ""
+                if (headers.isEmpty()) {
+                    wv.loadUrl(currentEmbedUrl)
+                } else {
+                    wv.loadUrl(currentEmbedUrl, headers)
+                }
             }
             wv.requestFocus()
         }
@@ -593,12 +609,16 @@ class HsEmbedPlayerController(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                databaseEnabled = true
                 mediaPlaybackRequiresUserGesture = false
                 loadWithOverviewMode = true
                 useWideViewPort = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = false
+                userAgentString = userAgentString
+                    .replace("; wv)", ")")
+                    .replace(Regex("""Version/\d+\.\d+\s+"""), "")
             }
             addJavascriptInterface(HsAiWebBridge(), "HsAiBridge")
 
@@ -610,6 +630,11 @@ class HsEmbedPlayerController(
                     val req = request ?: return false
                     if (!req.isForMainFrame) return false
                     val targetUrl = req.url?.toString().orEmpty()
+                    if (currentWrapperBaseOrigin.isNotEmpty() &&
+                        targetUrl.startsWith(currentWrapperBaseOrigin, ignoreCase = true)
+                    ) {
+                        return false
+                    }
                     return !HsEmbedPlayback.shouldAllowMainFrameNavigation(currentEmbedUrl, targetUrl)
                 }
 

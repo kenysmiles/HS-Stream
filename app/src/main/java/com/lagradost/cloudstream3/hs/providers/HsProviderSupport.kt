@@ -32,19 +32,35 @@ object HsBuiltInProviderIdentity {
     const val YANHH3D = "${PREFIX}yanhh3d"
     const val KKPHIM = "${PREFIX}kkphim"
     const val NGUONC = "${PREFIX}nguonc"
+    const val VSMOV = "${PREFIX}vsmov"
+    const val PHIMHDC = "${PREFIX}phimhdc"
+    const val HHTQ = "${PREFIX}hhtq"
+    const val PHIMLONGTIENG = "${PREFIX}phimlongtieng"
 
-    private val providerIds = setOf(YANHH3D, KKPHIM, NGUONC)
+    private val providerIds = setOf(
+        YANHH3D,
+        KKPHIM,
+        NGUONC,
+        VSMOV,
+        PHIMHDC,
+        HHTQ,
+        PHIMLONGTIENG,
+    )
 
     fun providerId(providerName: String): String? = when (providerName.trim().lowercase()) {
         "yanhh3d", "yanhh3dprovider", YANHH3D -> YANHH3D
         "kkphim", "kkphimprovider", KKPHIM -> KKPHIM
         "nguonc", "nguoncprovider", NGUONC -> NGUONC
+        "vsmov", "vsmovprovider", VSMOV -> VSMOV
+        "phimhdc", "phimhdcprovider", PHIMHDC -> PHIMHDC
+        "hhtq", "hhtqprovider", HHTQ -> HHTQ
+        "phimlongtieng", "phimlongtiengprovider", "baprangtv", PHIMLONGTIENG -> PHIMLONGTIENG
         else -> null
     }
 
     /**
      * Converts stable history ids and legacy provider aliases back to the public API name.
-     * URL matching is deliberately independent of MainAPI.mainUrl because YANHH3D changes
+     * URL matching is deliberately independent of MainAPI.mainUrl because providers change
      * domains frequently and a cold-start history click happens before domain discovery.
      */
     fun providerName(providerIdentity: String?, url: String? = null): String? =
@@ -52,8 +68,73 @@ object HsBuiltInProviderIdentity {
             YANHH3D -> "YANHH3D"
             KKPHIM -> "KKPHIM"
             NGUONC -> "NGUONC"
-            else -> "YANHH3D".takeIf { YanHH3DDomainResolver.matchesUrl(url) }
+            VSMOV -> "VSMOV"
+            PHIMHDC -> "PHIMHDC"
+            HHTQ -> "HHTQ"
+            PHIMLONGTIENG -> "PHIMLONGTIENG"
+            else -> {
+                val lowerUrl = url.orEmpty().lowercase()
+                when {
+                    YanHH3DDomainResolver.matchesUrl(url) -> "YANHH3D"
+                    "vsmov" in lowerUrl -> "VSMOV"
+                    "phimhdc" in lowerUrl -> "PHIMHDC"
+                    "hhhtq" in lowerUrl || "hhtq" in lowerUrl -> "HHTQ"
+                    "baprang" in lowerUrl || "phimlongtieng" in lowerUrl -> "PHIMLONGTIENG"
+                    "phimapi" in lowerUrl || "kkphim" in lowerUrl -> "KKPHIM"
+                    "nguonc" in lowerUrl -> "NGUONC"
+                    else -> null
+                }
+            }
         }
+
+    fun extractSettingsSlug(providerIdOrName: String?, url: String): String? {
+        val cleanUrl = url.trim()
+        val resolvedId = providerId(providerIdOrName.orEmpty())
+            ?: providerName(null, cleanUrl)?.let(::providerId)
+        if (cleanUrl.isEmpty()) return null
+
+        return when (resolvedId) {
+            PHIMLONGTIENG -> {
+                val slug = PhimLongTiengHtmlParser.slugFromUrl(cleanUrl)
+                when {
+                    slug.isBlank() -> null
+                    "--" in slug || slug.endsWith(".html", ignoreCase = true) -> slug
+                    else -> "phim--$slug"
+                }
+            }
+
+            HHTQ -> {
+                cleanUrl.substringBefore('?').substringBefore('#').trimEnd('/')
+                    .substringAfterLast('/')
+                    .removePrefix("phim-")
+                    .takeIf(String::isNotBlank)
+            }
+
+            else -> {
+                cleanUrl.substringBefore('?').substringBefore('#').trimEnd('/')
+                    .substringAfterLast('/')
+                    .takeIf(String::isNotBlank)
+            }
+        }
+    }
+
+    fun rewriteToActiveDomain(providerIdOrName: String?, url: String): String {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) return cleanUrl
+        val resolvedId = providerId(providerIdOrName.orEmpty())
+            ?: providerName(null, cleanUrl)?.let(::providerId)
+        return when (resolvedId) {
+            YANHH3D -> {
+                val active = YanHH3DDomainResolver.activeOrigin() ?: YanHH3DDomainResolver.DEFAULT_DOMAIN
+                YanHH3DDomainResolver.rewriteToActiveDomain(cleanUrl, active)
+            }
+            VSMOV -> HsTxtDomainResolver.rewriteOrigin(cleanUrl, HsTxtDomainResolver.activeOrigin("vsmov"))
+            PHIMHDC -> HsTxtDomainResolver.rewriteOrigin(cleanUrl, HsTxtDomainResolver.activeOrigin("phimhdc"))
+            HHTQ -> HsTxtDomainResolver.rewriteOrigin(cleanUrl, HsTxtDomainResolver.activeOrigin("hhtq"))
+            PHIMLONGTIENG -> HsTxtDomainResolver.rewriteOrigin(cleanUrl, HsTxtDomainResolver.activeOrigin("phimlongtieng"))
+            else -> cleanUrl
+        }
+    }
 
     fun handlesPayload(data: String?): Boolean {
         val providerId = runCatching { JSONObject(data.orEmpty()).optString("providerId") }
@@ -64,7 +145,17 @@ object HsBuiltInProviderIdentity {
 
 object HsBuiltInProviders {
     private var initialized = false
-    private val providers by lazy { listOf(YanHH3DProvider(), KKPhimProvider(), NguonCProvider()) }
+    private val providers by lazy {
+        listOf(
+            YanHH3DProvider(),
+            KKPhimProvider(),
+            NguonCProvider(),
+            VsMovProvider(),
+            PhimHDCProvider(),
+            HHTQProvider(),
+            PhimLongTiengProvider(),
+        )
+    }
 
     @Synchronized
     fun register() {

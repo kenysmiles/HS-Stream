@@ -156,6 +156,11 @@ open class KKPhimProvider : MainAPI() {
             movie.optJSONObject("tmdb")?.text("type") == "movie"
         ) TvType.Movie else TvType.TvSeries
         val url = "$mainUrl/phim/${encode(slug)}"
+        val badgeInfo = HsSearchCardBadges.parseFromTexts(
+            movie.text("lang"),
+            movie.text("language"),
+            episodeBadge = movie.text("episode_current"),
+        )
         return if (type == TvType.Movie) {
             newMovieSearchResponse(title, url, type) {
                 posterUrl = imageUrl(movie.text("poster_url") ?: movie.text("thumb_url"))
@@ -166,7 +171,7 @@ open class KKPhimProvider : MainAPI() {
                 posterUrl = imageUrl(movie.text("poster_url") ?: movie.text("thumb_url"))
                 year = movie.optInt("year").takeIf { it > 0 }
             }
-        }
+        }.withHsBadges(badgeInfo)
     }
 
     private suspend fun htmlHomePage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -196,7 +201,13 @@ open class KKPhimProvider : MainAPI() {
             newMovieSearchResponse(anchor.text().trim(), "$mainUrl/phim/${encode(slug)}", type) {
                 posterUrl = row.selectFirst(".poster-wrap img")?.absUrl("src")?.takeIf(String::isNotBlank)
                 year = row.select("td").getOrNull(1)?.text()?.trim()?.toIntOrNull()
-            }
+            }.withHsBadges(
+                HsSearchCardBadges.parseFromTexts(
+                    language,
+                    row.select("td").getOrNull(2)?.text(),
+                    defaultVietsub = language == null,
+                ),
+            )
         }.take(24)
         if (items.isEmpty()) {
             throw ErrorLoadingException("KKPHIM chưa trả về danh sách phim. Anh vui lòng thử lại sau.")

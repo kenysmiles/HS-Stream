@@ -72,12 +72,12 @@ internal class KKPhimFilterControls(
 
     init {
         val toggle = MaterialButton(context).apply {
-            text = "Bộ lọc nâng cao (KKPHIM & NGUONC) ▾"
+            text = "Bộ lọc nâng cao (Thể loại / Quốc gia / Ngôn ngữ) ▾"
             isAllCaps = false
             setOnClickListener {
                 val opening = content.visibility != View.VISIBLE
                 content.visibility = if (opening) View.VISIBLE else View.GONE
-                text = if (opening) "Bộ lọc nâng cao (KKPHIM & NGUONC) ▴" else "Bộ lọc nâng cao (KKPHIM & NGUONC) ▾"
+                text = if (opening) "Bộ lọc nâng cao (Thể loại / Quốc gia / Ngôn ngữ) ▴" else "Bộ lọc nâng cao (Thể loại / Quốc gia / Ngôn ngữ) ▾"
             }
         }
         val reset = MaterialButton(context).apply {

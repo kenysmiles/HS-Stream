@@ -120,6 +120,7 @@ data class HsAiSubtitleCue(
     val cueId: String = "",
     val audioDurationSec: Double = 0.0,
     val recommendedRate: Float = 1.0f,
+    val hardsubOcr: Boolean = false,
 )
 
 data class HsAiRelayBatch(

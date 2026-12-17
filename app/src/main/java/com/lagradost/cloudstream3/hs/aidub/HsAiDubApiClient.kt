@@ -164,6 +164,7 @@ object HsAiDubApiClient {
                 cueId = obj.optString("cueId").takeIf { it.isNotBlank() && it != "null" }?.trim().orEmpty(),
                 audioDurationSec = safeDur,
                 recommendedRate = safeRate,
+                hardsubOcr = obj.optBoolean("hardsubOcr", false),
             )
         }
         val rawAnchors = json.optJSONArray("hlsSyncAnchors")

@@ -17,6 +17,7 @@ import com.lagradost.cloudstream3.LiveSearchResponse
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.SearchQuality
 import com.lagradost.cloudstream3.SearchResponse
+import com.lagradost.cloudstream3.hs.providers.getHsBadges
 import com.lagradost.cloudstream3.isMovieType
 import com.lagradost.cloudstream3.syncproviders.SyncAPI
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -307,6 +308,31 @@ object SearchResultBuilder {
                     } else {
                         subText
                     }
+                }
+            }
+        }
+
+        card.getHsBadges()?.let { hsBadges ->
+            if (!hsBadges.dubBadge.isNullOrBlank()) {
+                textIsDub?.apply {
+                    text = hsBadges.dubBadge
+                    isVisible = true
+                }
+            } else {
+                textIsDub?.isVisible = false
+            }
+            if (!hsBadges.subBadge.isNullOrBlank()) {
+                textIsSub?.apply {
+                    text = hsBadges.subBadge
+                    isVisible = true
+                }
+            } else {
+                textIsSub?.isVisible = false
+            }
+            if (!hsBadges.episodeBadge.isNullOrBlank() && episodeText?.isVisible != true) {
+                episodeText?.apply {
+                    text = hsBadges.episodeBadge
+                    isVisible = true
                 }
             }
         }

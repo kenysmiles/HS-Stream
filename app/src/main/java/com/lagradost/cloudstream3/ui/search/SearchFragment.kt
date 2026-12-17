@@ -316,7 +316,10 @@ class SearchFragment : BaseFragment<FragmentSearchBinding>(
 
                     var isCancelled = false
                     val listView = dialog.findViewById<ListView>(R.id.listview1)
-                    val kkPhimControls = if (validAPIs.any { it.name == "KKPHIM" || it.name == "NGUONC" }) {
+                    val kkPhimControls = if (validAPIs.any {
+                            it.name in setOf("KKPHIM", "NGUONC", "VSMOV", "PHIMHDC", "PHIMLONGTIENG")
+                        }
+                    ) {
                         KKPhimFilterControls(ctx, previousKKPhimFilters).also { controls ->
                             listView?.addHeaderView(controls.root, null, false)
                         }

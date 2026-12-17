@@ -301,6 +301,54 @@ class HsAiDubUnitTest {
                 hasCachedAudio = { false },
             ),
         )
+        // Connecting before session arrives must hold playback immediately
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = false,
+                isComplete = false,
+                isServerPreparing = true,
+                readyUntilSec = 0.0,
+                effectiveSec = 0.0,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+                isConnecting = true,
+            ),
+        )
+        // Upcoming cue at t=2.4s whose audio file is not yet downloaded locally must hold playback even when server readyUntilSec=14.0
+        val pendingFirstCue = HsAiSubtitleCue(
+            index = 0,
+            startSec = 2.4,
+            endSec = 4.5,
+            textVi = "Xin chào!",
+            audioReady = true,
+            audioUrl = "/api/audio/first.mp3",
+        )
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = true,
+                readyUntilSec = 14.0,
+                effectiveSec = 0.0,
+                cues = listOf(pendingFirstCue),
+                hasCachedAudio = { false },
+            ),
+        )
+        // Once local audio file for that cue finishes downloading, release hold immediately for auto-play
+        assertFalse(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = true,
+                readyUntilSec = 14.0,
+                effectiveSec = 0.0,
+                cues = listOf(pendingFirstCue),
+                hasCachedAudio = { true },
+            ),
+        )
 
         // 2. Cue extending across HLS batch boundary updates existing cue & keeps played status
         val cueA = HsAiSubtitleCue(
@@ -774,6 +822,65 @@ class HsAiDubUnitTest {
                 mappedSec = 290.0,
                 lastMappedSec = 186.0,
                 hasHlsMap = true,
+            ),
+        )
+    }
+
+    @Test
+    fun narrationController_filtersOcrHallucinationsAndHoldsOnSeek() {
+        assertTrue(
+            HsAiNarrationController.isHallucinatedOcrText(
+                "Thì thì thì thì thật thật thật thật thật thật thật thật thật. Thế - Thì thì thì thế -, Anh thì thì thật thì thế thế thế.",
+            ),
+        )
+        assertTrue(HsAiNarrationController.isHallucinatedOcrText("Hai là mang chú chúng thế thế thế."))
+        assertTrue(HsAiNarrationController.isHallucinatedOcrText("-CNalY?!-Tư. UNDAL-E-"))
+        assertTrue(
+            HsAiNarrationController.isHallucinatedOcrText(
+                "Bộ phim này do : i999.ai tài trợ và công bố. Sản phẩm: Nổ Hũ, Game Bài",
+            ),
+        )
+
+        assertFalse(HsAiNarrationController.isHallucinatedOcrText("Hãy gặp Thiên Quỷ và đưa cái này."))
+        assertFalse(HsAiNarrationController.isHallucinatedOcrText("Thì tôi đã nói thế rồi!"))
+        assertFalse(HsAiNarrationController.isHallucinatedOcrText("Ừ."))
+        assertFalse(HsAiNarrationController.isHallucinatedOcrText("Không không không, đừng lại đây!"))
+
+        val oldCue = HsAiSubtitleCue(
+            index = 1,
+            startSec = 10.0,
+            endSec = 14.0,
+            textVi = "Xin chào",
+            audioReady = true,
+            audioUrl = "/api/audio/1.mp3",
+        )
+        // Seeking to 180s with no cue at 180s..188s and readyUntilSec=180s MUST hold both Vietsub-only and Dubbing
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = false,
+                subVisible = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 180.0,
+                effectiveSec = 180.0,
+                cues = listOf(oldCue),
+                hasCachedAudio = { true },
+                isAwaitingSeek = true,
+            ),
+        )
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                subVisible = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 180.0,
+                effectiveSec = 180.0,
+                cues = listOf(oldCue),
+                hasCachedAudio = { false },
+                isAwaitingSeek = true,
             ),
         )
     }

@@ -91,12 +91,65 @@ class HsBuiltInProviderIdentityTest {
         )
         assertEquals("YANHH3D", APIHolder.getApiFromNameNull("YANHH3D")?.name)
         assertEquals("KKPHIM", APIHolder.getApiFromNameNull("KKPHIM")?.name)
+        assertEquals("VSMOV", APIHolder.getApiFromNameNull("VSMOV")?.name)
+        assertEquals("PHIMHDC", APIHolder.getApiFromNameNull("PHIMHDC")?.name)
+        assertEquals("HHTQ", APIHolder.getApiFromNameNull("HHTQ")?.name)
+        assertEquals("PHIMLONGTIENG", APIHolder.getApiFromNameNull("PHIMLONGTIENG")?.name)
         assertEquals(
             "YANHH3D",
             HsBuiltInProviders.resolve(
                 HsBuiltInProviderIdentity.YANHH3D,
                 "https://yanhh3d.run/pham-nhan-tu-tien",
             )?.name,
+        )
+    }
+
+    @Test
+    fun `ported built in providers have stable ids url matching and sync slugs`() {
+        assertEquals(
+            "builtin://hs-stream/vsmov",
+            HsBuiltInProviderIdentity.providerId("VSMOV"),
+        )
+        assertEquals(
+            "builtin://hs-stream/phimhdc",
+            HsBuiltInProviderIdentity.providerId("PHIMHDC"),
+        )
+        assertEquals(
+            "builtin://hs-stream/hhtq",
+            HsBuiltInProviderIdentity.providerId("HHTQ"),
+        )
+        assertEquals(
+            "builtin://hs-stream/phimlongtieng",
+            HsBuiltInProviderIdentity.providerId("PHIMLONGTIENG"),
+        )
+
+        assertEquals(
+            "PHIMLONGTIENG",
+            HsBuiltInProviderIdentity.providerName(
+                providerIdentity = "",
+                url = "https://www.baprangtv.com/phim/phong-sinh-thuy-khoi-long-tieng/",
+            ),
+        )
+        assertEquals(
+            "phim--phong-sinh-thuy-khoi-long-tieng",
+            HsBuiltInProviderIdentity.extractSettingsSlug(
+                HsBuiltInProviderIdentity.PHIMLONGTIENG,
+                "https://www.baprangtv.com/phim/phong-sinh-thuy-khoi-long-tieng/",
+            ),
+        )
+        assertEquals(
+            "689",
+            HsBuiltInProviderIdentity.extractSettingsSlug(
+                HsBuiltInProviderIdentity.HHTQ,
+                "https://hhhtq.team/phim/phim-689/",
+            ),
+        )
+        assertEquals(
+            "tien-nghich",
+            HsBuiltInProviderIdentity.extractSettingsSlug(
+                HsBuiltInProviderIdentity.VSMOV,
+                "https://vsmov.com/phim/tien-nghich",
+            ),
         )
     }
 }

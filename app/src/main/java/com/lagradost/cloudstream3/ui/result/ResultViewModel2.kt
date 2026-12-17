@@ -2411,6 +2411,8 @@ class ResultViewModel2 : ViewModel() {
         }
 
         currentEpisodes = allEpisodes
+        val reconciledResumeEp =
+            HsHistoryRepository.reconcileLoadedEpisodes(mainId, allEpisodes.values.flatten())
         val ranges = getRanges(allEpisodes, EPISODE_RANGE_SIZE)
         currentRanges = ranges
 
@@ -2418,7 +2420,7 @@ class ResultViewModel2 : ViewModel() {
         // this takes the indexer most preferable by the user given the current sorting
         val min = ranges.keys.minByOrNull { index ->
             kotlin.math.abs(
-                index.season - (preferStartSeason ?: 1)
+                index.season - (reconciledResumeEp?.seasonIndex ?: preferStartSeason ?: 1)
             ) + if (index.dubStatus == preferDubStatus) 0 else 100000
         }
 
@@ -2560,11 +2562,22 @@ class ResultViewModel2 : ViewModel() {
 
                 START_ACTION_LOAD_EP -> {
                     val all = currentEpisodes.values.flatten()
+                    val reconciledLastId = currentId?.let { cid -> getLastWatched(cid)?.episodeId }
                     val episode =
                         autostart.id?.let { id -> all.firstOrNull { it.id == id } }
+                            ?: reconciledLastId?.let { lwId -> all.firstOrNull { it.id == lwId } }
                             ?: autostart.episode?.let { ep ->
-                                currentEpisodes[currentIndex]?.firstOrNull { it.episode == ep && it.season == autostart.episode }
-                                    ?: all.firstOrNull { it.episode == ep && it.season == autostart.episode }
+                                val targetSeason = autostart.season
+                                if (targetSeason != null) {
+                                    currentEpisodes[currentIndex]?.firstOrNull {
+                                        it.episode == ep && (it.season == targetSeason || it.seasonIndex == targetSeason)
+                                    } ?: all.firstOrNull {
+                                        it.episode == ep && (it.season == targetSeason || it.seasonIndex == targetSeason)
+                                    }
+                                } else {
+                                    null
+                                } ?: currentEpisodes[currentIndex]?.firstOrNull { it.episode == ep }
+                                    ?: all.firstOrNull { it.episode == ep }
                             }
                             ?: return@launchSafe
                     handleAction(

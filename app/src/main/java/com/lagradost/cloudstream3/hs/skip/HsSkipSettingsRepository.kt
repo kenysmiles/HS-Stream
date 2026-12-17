@@ -97,8 +97,8 @@ object HsSkipSettingsRepository {
         val builtInProviderId = HsBuiltInProviderIdentity.providerId(providerName)
         val providerId = builtInProviderId ?: providerName
         val settingsId = if (builtInProviderId != null) {
-            url.substringBefore('?').trimEnd('/').substringAfterLast('/')
-                .takeIf(String::isNotBlank) ?: return null
+            HsBuiltInProviderIdentity.extractSettingsSlug(builtInProviderId, url)
+                ?: return null
         } else {
             getLoadResponseIdFromUrl(url, providerName).toString()
         }

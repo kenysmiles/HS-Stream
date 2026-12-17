@@ -22,6 +22,25 @@ internal object KKPhimHlsSanitizer {
     private val explicitAdPathRegex = Regex(
         """(?i)(?:^|/)(?:adjump|ads?|v\d+/[0-9a-f]{16,})/""",
     )
+    private val ophimAdExtinfPrefixes = listOf(
+        "#EXTINF:3.920000,",
+        "#EXTINF:0.760000,",
+        "#EXTINF:2.000000,",
+        "#EXTINF:2.500000,",
+        "#EXTINF:2.000000,",
+        "#EXTINF:2.420000,",
+        "#EXTINF:2.000000,",
+        "#EXTINF:0.780000,",
+        "#EXTINF:1.960000,",
+        "#EXTINF:2.000000",
+        "#EXTINF:1.760000,",
+        "#EXTINF:3.200000,",
+        "#EXTINF:2.000000,",
+        "#EXTINF:1.360000,",
+        "#EXTINF:2.000000,",
+        "#EXTINF:2.000000,",
+        "#EXTINF:0.720000,",
+    )
 
     val interceptor: Interceptor = Interceptor { chain ->
         val originalRequest = chain.request()
@@ -64,13 +83,14 @@ internal object KKPhimHlsSanitizer {
     }
 
     fun sanitizePlaylist(playlistText: String, playlistUrl: String): String {
-        val trimmed = playlistText.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
-        if (!trimmed.startsWith("#EXTM3U")) return playlistText
-        if (trimmed.contains("#EXT-X-STREAM-INF")) return playlistText
-        if (!trimmed.contains("#EXT-X-DISCONTINUITY")) return playlistText
+        val preStripped = stripKnownOphimAdBlocks(playlistText)
+        val trimmed = preStripped.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (!trimmed.startsWith("#EXTM3U")) return preStripped
+        if (trimmed.contains("#EXT-X-STREAM-INF")) return preStripped
+        if (!trimmed.contains("#EXT-X-DISCONTINUITY")) return preStripped
 
-        val baseUrl = playlistUrl.toHttpUrlOrNull() ?: return playlistText
-        val lines = playlistText.split(Regex("\r?\n"))
+        val baseUrl = playlistUrl.toHttpUrlOrNull() ?: return preStripped
+        val lines = preStripped.split(Regex("\r?\n"))
 
         val headerLines = mutableListOf<String>()
         val sections = mutableListOf<PlaylistSection>()
@@ -261,6 +281,37 @@ internal object KKPhimHlsSanitizer {
      */
     private fun normalizeMovieRootDir(exactDirKey: String): String =
         exactDirKey.replace(convertSubdirRegex, "/")
+
+    fun stripKnownOphimAdBlocks(playlistText: String): String {
+        if (!playlistText.contains("#EXT-X-DISCONTINUITY")) return playlistText
+        val lines = playlistText.split(Regex("\r?\n"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val total = lines.size
+        val out = ArrayList<String>(total)
+        var removed = false
+        var i = 0
+        while (i < total) {
+            if (lines[i] == "#EXT-X-DISCONTINUITY" && matchesOphimAdBlockAt(lines, i, total)) {
+                removed = true
+                val skip = if (i + 35 < total && lines[i + 35] == "#EXT-X-DISCONTINUITY") 35 else 34
+                i += skip + 1
+                continue
+            }
+            out.add(lines[i])
+            i += 1
+        }
+        return if (removed) out.joinToString("\n", postfix = "\n") else playlistText
+    }
+
+    private fun matchesOphimAdBlockAt(lines: List<String>, startIdx: Int, total: Int): Boolean {
+        if (startIdx + 34 >= total) return false
+        for (segIdx in ophimAdExtinfPrefixes.indices) {
+            val line = lines.getOrNull(startIdx + 1 + segIdx * 2).orEmpty()
+            if (!line.startsWith(ophimAdExtinfPrefixes[segIdx])) return false
+        }
+        return true
+    }
 
     private data class SegmentEntry(
         val tags: List<String>,

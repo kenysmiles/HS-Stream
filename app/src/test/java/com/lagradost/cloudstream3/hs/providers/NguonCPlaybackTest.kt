@@ -169,4 +169,18 @@ class NguonCPlaybackTest {
         )
         assertEquals(listOf("phim-b", "phim-c"), filteredYear.map { it.getString("slug") })
     }
+
+    @Test
+    fun `wraps abyss and hydrax embeds inside sandboxed iframe to bypass frame busters`() {
+        val abyssUrl = "https://abyss.rophim12.com/?v=wn6RgGIDm"
+        assertTrue(HsEmbedPlayback.requiresIframeWrapper(abyssUrl))
+        assertTrue(HsEmbedPlayback.requiresIframeWrapper("https://hydrax.net/watch?v=abc"))
+        assertFalse(HsEmbedPlayback.requiresIframeWrapper("https://embed13.streamc.xyz/embed.php?hash=123"))
+
+        val html = HsEmbedPlayback.buildIframeWrapperHtml(abyssUrl)
+        assertTrue(html.contains("<iframe"))
+        assertTrue(html.contains("src=\"https://abyss.rophim12.com/?v=wn6RgGIDm\""))
+        assertTrue(html.contains("referrerpolicy=\"origin\""))
+        assertTrue(html.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-presentation\""))
+    }
 }

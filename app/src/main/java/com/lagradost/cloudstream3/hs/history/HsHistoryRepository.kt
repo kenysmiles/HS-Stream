@@ -171,19 +171,30 @@ object HsHistoryRepository {
         scope.launch {
             localMutex.withLock {
                 val rows = dao.byParentId(ownerId, parentId)
+                val unmatchedNullParentRows = (dao.all(ownerId) + dao.all(DEFAULT_OWNER))
+                    .distinctBy(HsWatchHistory::stableKey)
+                    .filter { row ->
+                        row.parentId == null &&
+                            (resolveParentId(row) == parentId || stableSyntheticId(row.stableKey) == parentId)
+                    }
+                val combinedRows = (rows + unmatchedNullParentRows).distinctBy(HsWatchHistory::stableKey)
                 if (ownerId != DEFAULT_OWNER) {
                     val deletedAt = System.currentTimeMillis()
-                    if (rows.isEmpty()) {
+                    if (combinedRows.isEmpty()) {
                         queueDeletion(ownerId, parentId = parentId, deletedAt = deletedAt)
                     } else {
-                        rows.forEach { row ->
+                        combinedRows.forEach { row ->
                             queueDeletion(ownerId, stableKey = row.stableKey, deletedAt = deletedAt)
                         }
                     }
                 }
                 dao.deleteByParentId(ownerId, parentId)
                 dao.deleteByParentId(DEFAULT_OWNER, parentId)
-                deleteLegacyFirestore(ownerId, rows.map(HsWatchHistory::stableKey), parentId)
+                unmatchedNullParentRows.forEach { row ->
+                    dao.deleteByStableKey(ownerId, row.stableKey)
+                    dao.deleteByStableKey(DEFAULT_OWNER, row.stableKey)
+                }
+                deleteLegacyFirestore(ownerId, combinedRows.map(HsWatchHistory::stableKey), parentId)
                 rebuildResumeCache(ownerId, clearLocalWhenEmpty = true)
             }
             if (ownerId != DEFAULT_OWNER) flushRequests.trySend(ownerId)
@@ -608,12 +619,115 @@ object HsHistoryRepository {
         if (notifyUi) MainActivity.bookmarksUpdatedEvent(true)
     }
 
+    internal fun resolveParentId(item: HsWatchHistory): Int {
+        item.parentId?.let { return it }
+        val slug = HsBuiltInProviderIdentity.extractSettingsSlug(item.providerId, item.mediaUrl.orEmpty())
+            ?.takeIf(String::isNotBlank)
+            ?: item.mediaId.trim()
+        if (slug.isNotEmpty()) {
+            return when (item.providerId) {
+                HsBuiltInProviderIdentity.YANHH3D,
+                HsBuiltInProviderIdentity.PHIMHDC, -> slug.hashCode()
+                HsBuiltInProviderIdentity.PHIMLONGTIENG -> slug.replace("--", "").hashCode()
+                HsBuiltInProviderIdentity.KKPHIM,
+                HsBuiltInProviderIdentity.NGUONC,
+                HsBuiltInProviderIdentity.VSMOV,
+                HsBuiltInProviderIdentity.HHTQ, -> "phim$slug".hashCode()
+                else -> stableSyntheticId(item.stableKey)
+            }
+        }
+        return stableSyntheticId(item.stableKey)
+    }
+
+    internal fun findResumeEpisode(
+        stored: HsWatchHistory,
+        episodes: List<ResultEpisode>,
+    ): ResultEpisode? {
+        if (episodes.isEmpty()) return null
+        val sameMovie = episodes.mapNotNull { ep ->
+            val id = identity(ep)
+            val epSlug = HsBuiltInProviderIdentity.extractSettingsSlug(id.providerId, "").orEmpty()
+            val mediaMatches = id.providerId == stored.providerId && (
+                id.mediaId == stored.mediaId ||
+                    (epSlug.isNotBlank() && epSlug == stored.mediaId) ||
+                    run {
+                        val settingsId = runCatching { JSONObject(ep.data).optString("settingsId") }
+                            .getOrNull().orEmpty()
+                        settingsId.isNotBlank() && settingsId == stored.mediaId
+                    }
+                )
+            if (mediaMatches) ep to id else null
+        }
+        if (sameMovie.isEmpty()) return null
+
+        sameMovie.firstOrNull { (ep, id) ->
+            id.dubStatus == stored.dubStatus && matchesEpisode(stored, ep, id)
+        }?.let { return it.first }
+
+        sameMovie.firstOrNull { (ep, id) ->
+            matchesEpisode(stored, ep, id)
+        }?.let { return it.first }
+
+        val targetEpNum = stored.episode ?: return null
+        sameMovie.firstOrNull { (ep, id) ->
+            ep.episode == targetEpNum && id.dubStatus == stored.dubStatus
+        }?.let { return it.first }
+
+        sameMovie.firstOrNull { (ep, _) ->
+            ep.episode == targetEpNum &&
+                (stored.season == null || ep.season == stored.season || ep.seasonIndex == stored.season)
+        }?.let { return it.first }
+
+        return sameMovie.firstOrNull { (ep, _) -> ep.episode == targetEpNum }?.first
+    }
+
+    suspend fun reconcileLoadedEpisodes(
+        mainId: Int,
+        episodes: List<ResultEpisode>,
+    ): ResultEpisode? {
+        if (!::dao.isInitialized || episodes.isEmpty()) return null
+        return withContext(Dispatchers.IO) {
+            localMutex.withLock {
+                val ownerId = currentOwnerId()
+                val pending = dao.pendingDeletions(ownerId)
+                if (pending.any(HsHistoryDeletion::clearAll)) return@withLock null
+                val pendingKeys = pending.mapNotNull(HsHistoryDeletion::stableKey).toHashSet()
+                val pendingParents = pending.mapNotNull(HsHistoryDeletion::parentId).toHashSet()
+
+                val candidates = buildList {
+                    addAll(dao.all(ownerId))
+                    if (ownerId != DEFAULT_OWNER) addAll(dao.all(DEFAULT_OWNER))
+                }
+                    .asSequence()
+                    .filter { row ->
+                        row.stableKey !in pendingKeys &&
+                            row.parentId?.let(pendingParents::contains) != true &&
+                            isResumablePosition(row.positionMs, row.durationMs, row.isCompleted)
+                    }
+                    .sortedByDescending(HsWatchHistory::watchedAt)
+
+                for (row in candidates) {
+                    val matched = findResumeEpisode(row, episodes) ?: continue
+                    val normalizedRow = row.copy(
+                        parentId = mainId,
+                        legacyEpisodeId = matched.id,
+                        season = matched.seasonIndex ?: matched.season,
+                        episode = matched.episode,
+                    )
+                    restoreResumeItem(normalizedRow, matched.id, row.durationMs)
+                    return@withLock matched
+                }
+                null
+            }
+        }
+    }
+
     private fun restoreResumeItem(item: HsWatchHistory, episodeId: Int?, durationMs: Long) {
         val resolvedEpisodeId = episodeId
             ?: item.legacyEpisodeId
             ?: item.episodeId.toIntOrNull()
             ?: stableSyntheticId("${item.stableKey}|${item.episodeId}")
-        val resolvedParentId = item.parentId ?: stableSyntheticId(item.stableKey)
+        val resolvedParentId = resolveParentId(item)
         val safeDuration = durationMs.takeIf { it >= 30_000L } ?: return
         DataStoreHelper.setViewPos(
             resolvedEpisodeId,
@@ -627,7 +741,8 @@ object HsHistoryRepository {
             item.season,
             updateTime = item.watchedAt,
         )
-        item.mediaUrl?.takeIf(String::isNotBlank)?.let { mediaUrl ->
+        item.mediaUrl?.takeIf(String::isNotBlank)?.let { rawMediaUrl ->
+            val mediaUrl = HsBuiltInProviderIdentity.rewriteToActiveDomain(item.providerId, rawMediaUrl)
             val type = runCatching { TvType.valueOf(item.tvType) }.getOrDefault(TvType.TvSeries)
             setKey(
                 DOWNLOAD_HEADER_CACHE,
@@ -650,7 +765,7 @@ object HsHistoryRepository {
 
     private fun HsWatchHistory.toResumeWatchingResult(): DataStoreHelper.ResumeWatchingResult? {
         if (!isResumablePosition(positionMs, durationMs, isCompleted)) return null
-        val resolvedParentId = parentId ?: stableSyntheticId(stableKey)
+        val resolvedParentId = resolveParentId(this)
         val resolvedEpisodeId = legacyEpisodeId
             ?: episodeId.toIntOrNull()
             ?: stableSyntheticId("$stableKey|$episodeId")
@@ -661,9 +776,10 @@ object HsHistoryRepository {
             DOWNLOAD_HEADER_CACHE_BACKUP,
             resolvedParentId.toString(),
         )
-        val resolvedUrl = mediaUrl?.takeIf(String::isNotBlank)
+        val rawUrl = mediaUrl?.takeIf(String::isNotBlank)
             ?: headerCache?.url?.takeIf(String::isNotBlank)
             ?: return null
+        val resolvedUrl = HsBuiltInProviderIdentity.rewriteToActiveDomain(providerId, rawUrl)
         val resolvedName = title.ifBlank { headerCache?.name.orEmpty() }
             .takeIf(String::isNotBlank)
             ?: return null

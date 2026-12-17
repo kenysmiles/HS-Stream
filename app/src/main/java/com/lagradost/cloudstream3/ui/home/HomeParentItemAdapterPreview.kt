@@ -47,6 +47,7 @@ import com.lagradost.cloudstream3.ui.result.START_ACTION_RESUME_LATEST
 import com.lagradost.cloudstream3.ui.result.getId
 import com.lagradost.cloudstream3.ui.result.setLinearListLayout
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_LOAD
+import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_PLAY_FILE
 import com.lagradost.cloudstream3.ui.search.SEARCH_ACTION_SHOW_METADATA
 import com.lagradost.cloudstream3.ui.search.SearchClickCallback
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
@@ -223,7 +224,7 @@ class HomeParentItemAdapterPreview(
                         0 -> {
                             viewModel.click(
                                 SearchClickCallback(
-                                    START_ACTION_RESUME_LATEST,
+                                    SEARCH_ACTION_PLAY_FILE,
                                     callback.view,
                                     -1,
                                     callback.card

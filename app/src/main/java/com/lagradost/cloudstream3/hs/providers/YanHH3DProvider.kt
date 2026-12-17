@@ -8,6 +8,7 @@ import com.lagradost.cloudstream3.MainPageData
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
 import com.lagradost.cloudstream3.SearchResponseList
+import com.lagradost.cloudstream3.SeasonData
 import com.lagradost.cloudstream3.SubtitleFile
 import com.lagradost.cloudstream3.TvType
 import com.lagradost.cloudstream3.app
@@ -202,25 +203,36 @@ class YanHH3DProvider : MainAPI() {
             }
         }
 
-        val episodes = episodeSitePage?.episodePage.orEmptyEpisodes().map { item ->
+        val rawEpisodes = episodeSitePage?.episodePage.orEmptyEpisodes()
+        val groups = rawEpisodes.map { it.group.ifBlank { "Vietsub" } }.distinct()
+        val seasonNames = groups.mapIndexed { idx, grp -> SeasonData(idx + 1, grp, null) }
+        val seasonByGroup = groups.withIndex().associate { (idx, grp) -> grp to (idx + 1) }
+
+        val episodes = rawEpisodes.map { item ->
+            val groupLabel = item.group.ifBlank { "Vietsub" }
+            val seasonNum = seasonByGroup[groupLabel] ?: 1
             val payload = JSONObject()
                 .put("schemaVersion", 2)
                 .put("providerId", HsBuiltInProviderIdentity.YANHH3D)
                 .put("mediaId", mediaId)
+                .put("settingsId", mediaId)
                 .put("episodeId", item.url.substringBefore('?').trimEnd('/').substringAfterLast('/'))
-                .put("dubStatus", normalizeGroup(item.group))
+                .put("dubStatus", normalizeGroup(groupLabel))
                 .put("url", item.url)
                 .put("referer", detailSitePage.url)
-                .put("group", item.group)
+                .put("group", groupLabel)
                 .toString()
             newEpisode(payload) {
-                name = "${item.name} • ${item.group}"
+                name = if (groups.size > 1) "${item.name} • $groupLabel" else item.name
+                season = seasonNum
                 episode = item.number
                 posterUrl = details.posterUrl
             }
         }
 
         newTvSeriesLoadResponse(details.title, detailSitePage.url, TvType.Anime, episodes) {
+            this.seasonNames = seasonNames
+            this.uniqueUrl = "${detailSitePage.origin}/$mediaId"
             posterUrl = details.posterUrl
             backgroundPosterUrl = details.posterUrl
             plot = details.plot
@@ -505,7 +517,13 @@ class YanHH3DProvider : MainAPI() {
         newAnimeSearchResponse(item.title, item.url, TvType.Anime) {
             posterUrl = item.posterUrl
             episodeText = item.badge
-        }
+        }.withHsBadges(
+            HsSearchCardBadges.parseFromTexts(
+                item.badge,
+                item.title,
+                defaultVietsub = true,
+            ),
+        )
 
     private suspend fun fetchEpisodeTextsNonBlocking(): Map<String, String> {
         val fastResult = withTimeoutOrNull(EPISODE_TEXT_BUDGET_MS) {

@@ -10,7 +10,7 @@ internal object YanHH3DPlayback {
         "https://demo41v2.nasanivietnam.info/NguonPhim/YANHH3D/play.php"
     private const val TS_PACKET_SIZE = 188
     private const val TS_SYNC_BYTE: Byte = 0x47
-    private const val MAX_DISGUISED_HEADER_BYTES = 2048
+    private const val MAX_DISGUISED_HEADER_BYTES = 4096
 
     fun proxyUrl(episodeUrl: String, source: YanHH3DHtmlParser.SourceItem): String =
         "$PROXY_ENDPOINT?url=${episodeUrl.urlEncode()}&sv=${source.serverKey.urlEncode()}"

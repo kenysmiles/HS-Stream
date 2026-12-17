@@ -2,6 +2,12 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.11
+
+- đồng bộ trực tiếp 4 nguồn phim mới từ `HS-Phim-Web`: `VsMov`, `PhimHDC`, `HHTQ`, `Phim Lồng Tiếng` (bao gồm giải mã AES/playlist, tìm tên miền động qua `.txt`, và sửa phát nguồn Embed của `Phim Lồng Tiếng`);
+- thêm nhãn âm thanh/phụ đề (`Vietsub`, `Thuyết minh`, `Lồng tiếng`) trên thẻ kết quả tìm kiếm (`HsSearchCardBadges`) và sửa lỗi *Xem tiếp* của `YANHH3D` nhảy thẳng vào đúng tập đang xem;
+- nâng cấp Thuyết minh & Vietsub AI (`HsAiNarrationController`, `GeneratorPlayer`): tự động tạm dừng (`pause`) và ẩn phụ đề cũ ngay khi khởi tạo hoặc khi tua (`seeking`/`seeked`) sang đoạn chưa dịch, tự động phát lại (`play`) kèm phụ đề mới khi bản dịch & âm thanh đã sẵn sàng; bổ sung bộ lọc chặn câu OCR hardsub lặp ảo / quảng cáo và cơ chế tự quét lại vùng phụ đề đáy màn hình.
+
 ## 2.0.9
 
 - xử lý dứt điểm tình trạng thuyết minh & phụ đề AI bị trôi đi trước phim dần theo thời gian khi xem luồng HLS (đặc biệt trên KKPHIM/NGUONC/YANHH3D khi thời lượng PTS thực tế trong các đoạn `.ts` dài hơn `#EXTINF` trong `.m3u8`):

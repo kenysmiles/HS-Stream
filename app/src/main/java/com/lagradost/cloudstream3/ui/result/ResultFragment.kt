@@ -277,6 +277,9 @@ object ResultFragment {
         )
     }
 
+    private fun Bundle.getIntOrNull(key: String): Int? =
+        if (containsKey(key)) getInt(key) else null
+
     fun Fragment.getStoredData(): StoredData? {
         val context = this.context ?: this.activity ?: return null
         val settingsManager = PreferenceManager.getDefaultSharedPreferences(context)
@@ -288,7 +291,7 @@ object ResultFragment {
         val dubStatus = if (context.getApiDubstatusSettings()
                 .contains(DubStatus.Dubbed)
         ) DubStatus.Dubbed else DubStatus.Subbed
-        val startAction = arguments?.getInt(START_ACTION_BUNDLE)
+        val startAction = arguments?.getIntOrNull(START_ACTION_BUNDLE)
 
         val playerAction = getPlayerAction(context)
 
@@ -298,12 +301,14 @@ object ResultFragment {
         }
 
         val start = startAction?.let { action ->
-            val startValue = arguments?.getInt(START_VALUE_BUNDLE)
-            val resumeEpisode = arguments?.getInt(EPISODE_BUNDLE)
-            val resumeSeason = arguments?.getInt(SEASON_BUNDLE)
+            val startValue = arguments?.getIntOrNull(START_VALUE_BUNDLE)
+            val resumeEpisode = arguments?.getIntOrNull(EPISODE_BUNDLE)
+            val resumeSeason = arguments?.getIntOrNull(SEASON_BUNDLE)
 
             arguments?.remove(START_VALUE_BUNDLE)
             arguments?.remove(START_ACTION_BUNDLE)
+            arguments?.remove(EPISODE_BUNDLE)
+            arguments?.remove(SEASON_BUNDLE)
             AutoResume(
                 startAction = action,
                 id = startValue,

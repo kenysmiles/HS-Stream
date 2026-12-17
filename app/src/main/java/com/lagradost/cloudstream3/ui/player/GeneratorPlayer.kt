@@ -2579,6 +2579,7 @@ class GeneratorPlayer : FullScreenPlayer() {
             if (isSeek) {
                 hsHistorySeekPending = true
                 hsHistoryHandler.postDelayed(hsHistorySeekCheckpoint, HISTORY_SEEK_DEBOUNCE_MS)
+                hsAiController?.onHostSeeked()
             } else {
                 saveHsHistoryCheckpoint(allowZero = wasSeeking)
             }
@@ -2813,6 +2814,8 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 override fun isWebViewMode(): Boolean = hsEmbedController?.isActive == true
 
+                override fun isSettingsDialogOpen(): Boolean = selectAiDubDialog?.isShowing == true
+
                 override suspend fun webViewFetchText(url: String): String? =
                     hsEmbedController?.fetchTextInWebView(url)
 
@@ -2863,7 +2866,9 @@ class GeneratorPlayer : FullScreenPlayer() {
             },
             onDismissed = {
                 selectAiDubDialog = null
-                if (wasPlaying) {
+                if (ctrl.movieSettings.isActive) {
+                    ctrl.notifyDialogClosed(wasPlaying)
+                } else if (wasPlaying) {
                     if (hsEmbedController?.isActive == true) {
                         hsEmbedController?.setPausedForAiBuffering(false)
                     } else {

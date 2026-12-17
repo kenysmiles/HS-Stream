@@ -17,6 +17,13 @@ object HsEmbedPlayback {
         "jwpsrv.com",
         "jwpltx.com",
         "jwplatform.com",
+        "abyss.to",
+        "abysscdn.com",
+        "abyssplayer.com",
+        "iamcdn.net",
+        "hydrax.net",
+        "short.ink",
+        "rophim12.com",
         "cloudflare.com",
         "challenges.cloudflare.com",
         "googleapis.com",
@@ -64,6 +71,46 @@ object HsEmbedPlayback {
         return cleanHost.isNotEmpty() && streamcHostRegex.matches(cleanHost)
     }
 
+    fun requiresIframeWrapper(embedUrl: String): Boolean {
+        val host = embedUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+        if (host.isEmpty()) return false
+        return "abyss." in host ||
+            "abysscdn." in host ||
+            "abyssplayer." in host ||
+            "hydrax." in host ||
+            domainMatches(host, "short.ink")
+    }
+
+    fun buildIframeWrapperHtml(embedUrl: String): String {
+        val escapedUrl = buildString(embedUrl.length + 16) {
+            for (ch in embedUrl.trim()) {
+                when (ch) {
+                    '&' -> append("&amp;")
+                    '"' -> append("&quot;")
+                    '\'' -> append("&#39;")
+                    '<' -> append("&lt;")
+                    '>' -> append("&gt;")
+                    else -> append(ch)
+                }
+            }
+        }
+        return """
+            <!DOCTYPE html>
+            <html>
+            <head>
+            <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+            <style>
+            html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;}
+            iframe{position:fixed;inset:0;width:100%;height:100%;border:0;background:#000;}
+            </style>
+            </head>
+            <body>
+            <iframe id="hs-embed-frame" src="$escapedUrl" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="origin"></iframe>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
     fun embedHeaders(referer: String): Map<String, String> = buildMap {
         put(HEADER_EMBED_WEBVIEW, HEADER_EMBED_WEBVIEW_VALUE)
         if (referer.isNotBlank()) {
@@ -94,6 +141,9 @@ object HsEmbedPlayback {
         if (initialHost.isNotEmpty() && targetHost == initialHost) return true
         if (isSameBaseDomain(initialHost, targetHost)) return true
         if (targetHost == "streamc.xyz" || targetHost.endsWith(".streamc.xyz")) return true
+        if (targetHost == "short.ink" || targetHost.endsWith(".short.ink")) return true
+        if (targetHost == "abyssplayer.com" || targetHost.endsWith(".abyssplayer.com")) return true
+        if (targetHost == "hydrax.net" || targetHost.endsWith(".hydrax.net")) return true
         if (targetHost == "cloudflare.com" || targetHost.endsWith(".cloudflare.com")) return true
 
         return false

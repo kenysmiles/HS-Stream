@@ -180,12 +180,8 @@ object HsBookmarkRepository {
             ?: HsBuiltInProviderIdentity.providerName(apiName, cleanUrl)
                 ?.let(HsBuiltInProviderIdentity::providerId)
         if (builtInId != null) {
-            val slug = cleanUrl
-                .substringBefore('?')
-                .substringBefore('#')
-                .trimEnd('/')
-                .substringAfterLast('/')
-            return if (slug.isNotBlank()) "$builtInId|$slug" else "$builtInId|$cleanUrl"
+            val slug = HsBuiltInProviderIdentity.extractSettingsSlug(builtInId, cleanUrl)
+            return if (!slug.isNullOrBlank()) "$builtInId|$slug" else "$builtInId|$cleanUrl"
         }
         return "${apiName.trim().lowercase()}|$cleanUrl"
     }
@@ -471,13 +467,8 @@ object HsBookmarkRepository {
         return false
     }
 
-    private fun resolveActiveMediaUrl(providerId: String, storedUrl: String): String {
-        if (providerId == HsBuiltInProviderIdentity.YANHH3D || YanHH3DDomainResolver.matchesUrl(storedUrl)) {
-            val active = YanHH3DDomainResolver.activeOrigin() ?: YanHH3DDomainResolver.DEFAULT_DOMAIN
-            return YanHH3DDomainResolver.rewriteToActiveDomain(storedUrl, active)
-        }
-        return storedUrl
-    }
+    private fun resolveActiveMediaUrl(providerId: String, storedUrl: String): String =
+        HsBuiltInProviderIdentity.rewriteToActiveDomain(providerId, storedUrl)
 
     private fun stableSyntheticId(key: String): Int =
         (key.hashCode() and 0x7fffffff).let { if (it == 0) 1 else it }

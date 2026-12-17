@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -35,6 +36,21 @@ class HsAiNarrationController(
     private val overlayView: HsAiOverlayView?,
     private val host: HostBridge,
 ) {
+    internal enum class PrewarmAllowance {
+        NONE,
+        STAGE1_HEAD,
+        STAGE2_FULL,
+    }
+
+    data class NextEpisodeCandidate(
+        val episode: ResultEpisode,
+        val loadResponse: LoadResponse?,
+        val streamUrl: String,
+        val referer: String,
+        val streamHeaders: Map<String, String> = emptyMap(),
+        val subtitles: List<SubtitleData> = emptyList(),
+    )
+
     interface HostBridge {
         fun currentPositionMs(): Long?
         fun currentWebViewMappedPositionMs(): Long? = null
@@ -54,6 +70,7 @@ class HsAiNarrationController(
         fun isSettingsDialogOpen(): Boolean = false
         suspend fun webViewFetchText(url: String): String?
         suspend fun webViewFetchBytes(url: String): ByteArray?
+        suspend fun resolveNextEpisodeCandidate(): NextEpisodeCandidate? = null
         fun onActiveStateChanged(isActive: Boolean)
     }
 
@@ -166,6 +183,43 @@ class HsAiNarrationController(
     private var lastRenderedSubtitle = ""
     private var pollFailureCount = 0
 
+    private enum class PrewarmLifecycleState {
+        IDLE,
+        RESOLVING,
+        STAGE1_ACTIVE,
+        STAGE1_HOLDING,
+        STAGE2_ACTIVE,
+        COMPLETE,
+        FAILED,
+    }
+
+    private var prewarmGeneration = 0
+    private var prewarmState = PrewarmLifecycleState.IDLE
+    private var prewarmCandidate: NextEpisodeCandidate? = null
+    private var prewarmEpisodeToken: String = ""
+    private var prewarmSession: HsAiSessionCreated? = null
+    private var prewarmVoiceId: String = ""
+    private var prewarmEmotionMode: String = ""
+    private var prewarmJob: Job? = null
+    private var prewarmAttemptedForEpToken: String = ""
+    private var prewarmNoNextEp = false
+    private var prewarmStage1Ready = false
+    private var prewarmComplete = false
+    private var prewarmPreparing = false
+    private var prewarmReadyUntilSec = 0.0
+    private val prewarmCoveredRanges = ArrayList<DoubleArray>()
+    private val prewarmCues = ArrayList<HsAiSubtitleCue>()
+    private val prewarmAudioFilesByKey = ConcurrentHashMap<String, File>()
+    private val prewarmDownloadingAudioKeys = Collections.synchronizedSet(HashSet<String>())
+    private var prewarmPlaylistText: String? = null
+    private var prewarmPlaylistUrl: String? = null
+    private var prewarmSubmittedPlaylist = false
+    private val prewarmUploadedBatchKeys = Collections.synchronizedSet(HashSet<String>())
+    private val prewarmUploadedAudioRelayWindows = Collections.synchronizedSet(HashSet<String>())
+    private var prewarmAudioRelayStage1Uploaded = false
+    private val prewarmPrefetchJobs = Collections.synchronizedSet(HashSet<Job>())
+    private val prewarmHlsRelayJobs = Collections.synchronizedSet(HashSet<Job>())
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             onPlaybackTick()
@@ -197,12 +251,28 @@ class HsAiNarrationController(
             applyConfiguredOriginalVolume()
             return
         }
+        val loadedSettings = HsAiDubPreferences.loadForMovie(appContext, mediaId)
+        val expectedPrewarmVoice = HsAiDubPreferences.effectiveVoiceId(appContext, loadedSettings)
+        val candEp = prewarmCandidate?.episode
+        val matchesPrewarmEpisode = prewarmSession != null && (
+            (episode != null && episode.id != 0 && candEp != null && episode.id == candEp.id) ||
+                (prewarmEpisodeToken.isNotBlank() && prewarmEpisodeToken == epToken)
+            )
+        val matchesPrewarmSettings = loadedSettings.isActive &&
+            expectedPrewarmVoice == prewarmVoiceId &&
+            loadedSettings.emotionMode.wireValue == prewarmEmotionMode &&
+            loadedSettings.sourceMode != HsAiSourceMode.FILE
+        if (matchesPrewarmEpisode && matchesPrewarmSettings) {
+            promotePrewarmToForeground(episode, fallbackUrl, mediaId, epToken, loadedSettings)
+            return
+        }
+
         stopSession(clearStatus = true)
         currentMediaId = mediaId
         currentEpisodeToken = epToken
         autoRecoveredPoisonedCache = false
         forceBottomOcrRecovery = false
-        movieSettings = HsAiDubPreferences.loadForMovie(appContext, mediaId)
+        movieSettings = loadedSettings
         overlayView?.applyStyle(movieSettings.neonText, movieSettings.maskHardsubBox)
         host.onActiveStateChanged(movieSettings.isActive)
         applyConfiguredOriginalVolume()
@@ -286,6 +356,7 @@ class HsAiNarrationController(
         if (becameActive || restartSession || forceRefresh || sourceChanged) {
             startOrRestartSession(forceRefresh = forceRefresh)
         } else if (voiceOrEmotionChanged) {
+            destroyPrewarmSession(cancelOnServer = true)
             voiceEpoch += 1
             wantsAutoResumeWhenReady = true
             isPausedByBuffer = true
@@ -319,6 +390,7 @@ class HsAiNarrationController(
 
     fun startOrRestartSession(forceRefresh: Boolean = false) {
         if (!movieSettings.isActive) return
+        destroyPrewarmSession(cancelOnServer = true)
         val myGen = ++generation
         voiceEpoch += 1
         seekEpoch += 1
@@ -728,6 +800,14 @@ class HsAiNarrationController(
                 } else {
                     resp.retryAfterMs.coerceIn(1500L, 3500L)
                 }
+                val prewarmAllowance = currentPrewarmAllowance(posSec)
+                if (prewarmAllowance == PrewarmAllowance.NONE) {
+                    if (prewarmJob?.isActive == true || prewarmPrefetchJobs.isNotEmpty() || prewarmHlsRelayJobs.isNotEmpty()) {
+                        suspendPrewarmWork()
+                    }
+                } else {
+                    maybeSchedulePrewarmPump()
+                }
                 delay(delayMs)
             }
         }
@@ -737,8 +817,13 @@ class HsAiNarrationController(
         heartbeatJob = scope.launch {
             while (isActive && targetGen == generation && movieSettings.isActive) {
                 delay(25_000L)
-                val s = session ?: continue
-                HsAiDubApiClient.sendHeartbeat(HsAiDubPreferences.getServerUrl(appContext), s.sessionId, s.token)
+                val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+                session?.let { s ->
+                    HsAiDubApiClient.sendHeartbeat(serverUrl, s.sessionId, s.token)
+                }
+                prewarmSession?.let { ps ->
+                    HsAiDubApiClient.sendHeartbeat(serverUrl, ps.sessionId, ps.token)
+                }
             }
         }
     }
@@ -991,6 +1076,7 @@ class HsAiNarrationController(
         // across discontinuity boundaries while mapped manifest cue time remains continuous.
         if (shouldTreatAsSeekJump(rawSec, lastPositionSec, mappedSec, lastMappedPositionSec, hlsTimeMapper.hasPlaylist())) {
             seekEpoch += 1
+            suspendPrewarmWork()
             cancelHlsRelayJobs()
             dubAudioPlayer.stop(clearActiveCue = true)
             lastCueSpokenKey = null
@@ -1062,6 +1148,9 @@ class HsAiNarrationController(
         }
 
         if (needsBufferHold) {
+            if (prewarmJob?.isActive == true || prewarmPrefetchJobs.isNotEmpty() || prewarmHlsRelayJobs.isNotEmpty()) {
+                suspendPrewarmWork()
+            }
             if (lastRenderedSubtitle.isNotEmpty()) {
                 lastRenderedSubtitle = ""
                 overlayView?.setSubtitleText("")
@@ -1268,11 +1357,13 @@ class HsAiNarrationController(
     }
 
     fun onHostPaused() {
+        suspendPrewarmWork()
         dubAudioPlayer.pause()
         host.setOriginalVideoVolume(false, 1.0f)
     }
 
     fun stopSession(clearStatus: Boolean = true) {
+        destroyPrewarmSession(cancelOnServer = true)
         generation += 1
         voiceEpoch += 1
         seekEpoch += 1
@@ -1351,9 +1442,14 @@ class HsAiNarrationController(
         val title: String,
     )
 
-    private fun buildIdentityPayload(): SessionIdentity {
-        val ep = host.currentEpisode()
-        val loadResp = host.currentLoadResponse()
+    private fun buildIdentityPayload(): SessionIdentity =
+        buildIdentityForEpisode(host.currentEpisode(), host.currentLoadResponse(), currentMediaId)
+
+    private fun buildIdentityForEpisode(
+        ep: ResultEpisode?,
+        loadResp: LoadResponse?,
+        fallbackMediaKey: String,
+    ): SessionIdentity {
         val title = listOfNotNull(
             ep?.headerName?.takeIf { it.isNotBlank() },
             ep?.name?.takeIf { it.isNotBlank() && it != ep.headerName },
@@ -1364,10 +1460,11 @@ class HsAiNarrationController(
         val slug = dataJson?.optString("settingsId").orEmpty().ifBlank { dataJson?.optString("mediaId").orEmpty() }
         val epId = dataJson?.optString("episodeId").orEmpty()
         val epNum = (ep?.episode ?: 1).coerceAtLeast(1)
+        val safeFallbackKey = fallbackMediaKey.ifBlank { resolveMediaId(ep, host.currentStreamUrl()) }
 
         return when (providerId) {
             HsBuiltInProviderIdentity.KKPHIM -> {
-                val safeSlug = slug.ifBlank { shortHash(currentMediaId) }
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(
                     platform = "kkphim",
                     bvid = "kk_$safeSlug",
@@ -1378,7 +1475,7 @@ class HsAiNarrationController(
             }
 
             HsBuiltInProviderIdentity.YANHH3D -> {
-                val safeSlug = slug.ifBlank { shortHash(currentMediaId) }
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(
                     platform = "yanhh3d",
                     bvid = "yan_$safeSlug",
@@ -1389,7 +1486,7 @@ class HsAiNarrationController(
             }
 
             HsBuiltInProviderIdentity.NGUONC -> {
-                val safeSlug = slug.ifBlank { shortHash(currentMediaId) }
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(
                     platform = "nguonc",
                     bvid = "ngc_$safeSlug",
@@ -1400,7 +1497,7 @@ class HsAiNarrationController(
             }
 
             HsBuiltInProviderIdentity.VSMOV -> {
-                val safeSlug = slug.ifBlank { shortHash(currentMediaId) }
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(
                     platform = "vsmov",
                     bvid = "vsm_$safeSlug",
@@ -1411,7 +1508,7 @@ class HsAiNarrationController(
             }
 
             HsBuiltInProviderIdentity.PHIMHDC -> {
-                val safeSlug = slug.ifBlank { shortHash(currentMediaId) }
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(
                     platform = "phimhdc",
                     bvid = "hdc_$safeSlug",
@@ -1422,7 +1519,7 @@ class HsAiNarrationController(
             }
 
             HsBuiltInProviderIdentity.HHTQ -> {
-                val safeSlug = slug.ifBlank { shortHash(currentMediaId) }
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(
                     platform = "hhtq",
                     bvid = "hhtq_$safeSlug",
@@ -1433,7 +1530,7 @@ class HsAiNarrationController(
             }
 
             HsBuiltInProviderIdentity.PHIMLONGTIENG -> {
-                val safeSlug = slug.ifBlank { shortHash(currentMediaId) }
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(
                     platform = "phimlongtieng",
                     bvid = "plt_$safeSlug",
@@ -1444,7 +1541,7 @@ class HsAiNarrationController(
             }
 
             else -> {
-                val baseHash = shortHash(currentMediaId.ifBlank { host.currentStreamUrl() })
+                val baseHash = shortHash(safeFallbackKey.ifBlank { host.currentStreamUrl() })
                 SessionIdentity(
                     platform = "web",
                     bvid = "hs_$baseHash",
@@ -1497,6 +1594,582 @@ class HsAiNarrationController(
         return clean.endsWith(".m3u8") || contains(".m3u8") || contains("play.php")
     }
 
+    private fun suspendPrewarmWork() {
+        prewarmGeneration += 1
+        prewarmJob?.cancel()
+        prewarmJob = null
+        val prefetches = synchronized(prewarmPrefetchJobs) { prewarmPrefetchJobs.toList().also { prewarmPrefetchJobs.clear() } }
+        prefetches.forEach { it.cancel() }
+        val relays = synchronized(prewarmHlsRelayJobs) { prewarmHlsRelayJobs.toList().also { prewarmHlsRelayJobs.clear() } }
+        relays.forEach { it.cancel() }
+        prewarmDownloadingAudioKeys.clear()
+        prewarmState = when {
+            prewarmComplete -> PrewarmLifecycleState.COMPLETE
+            prewarmStage1Ready -> PrewarmLifecycleState.STAGE1_HOLDING
+            prewarmState == PrewarmLifecycleState.FAILED -> PrewarmLifecycleState.FAILED
+            else -> PrewarmLifecycleState.IDLE
+        }
+    }
+
+    private fun resetPrewarmLocalFields() {
+        prewarmState = PrewarmLifecycleState.IDLE
+        prewarmCandidate = null
+        prewarmEpisodeToken = ""
+        prewarmSession = null
+        prewarmVoiceId = ""
+        prewarmEmotionMode = ""
+        prewarmAttemptedForEpToken = ""
+        prewarmNoNextEp = false
+        prewarmStage1Ready = false
+        prewarmComplete = false
+        prewarmPreparing = false
+        prewarmReadyUntilSec = 0.0
+        prewarmCoveredRanges.clear()
+        prewarmCues.clear()
+        prewarmAudioFilesByKey.clear()
+        prewarmDownloadingAudioKeys.clear()
+        prewarmPlaylistText = null
+        prewarmPlaylistUrl = null
+        prewarmSubmittedPlaylist = false
+        prewarmUploadedBatchKeys.clear()
+        prewarmUploadedAudioRelayWindows.clear()
+        prewarmAudioRelayStage1Uploaded = false
+    }
+
+    private fun destroyPrewarmSession(cancelOnServer: Boolean = true) {
+        suspendPrewarmWork()
+        val active = prewarmSession
+        resetPrewarmLocalFields()
+        if (cancelOnServer && active != null) {
+            val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+            CoroutineScope(Dispatchers.IO).launch {
+                HsAiDubApiClient.cancelSession(serverUrl, active.sessionId, active.token)
+            }
+        }
+    }
+
+    private fun currentPrewarmAllowance(posSec: Double = currentCuePositionSec()): PrewarmAllowance =
+        shouldAllowNextEpisodePrewarm(
+            isActive = movieSettings.isActive,
+            isConnecting = isConnectingSession,
+            isAwaitingSeek = isAwaitingSeekTranslation,
+            isPausedByBuffer = isPausedByBuffer,
+            isHostPlaying = host.isPlaying(),
+            foregroundHasSession = session != null,
+            foregroundComplete = isComplete,
+            foregroundPreparing = isServerPreparing,
+            foregroundReadyUntilSec = readyUntilSec,
+            foregroundEffectiveSec = posSec - (movieSettings.syncDelayMs / 1000.0),
+            foregroundPendingAudioDownloads = downloadingAudioKeys.size,
+            foregroundActiveHlsRelayJobs = activeHlsRelayJobs.size,
+        )
+
+    private fun maybeSchedulePrewarmPump() {
+        if (!movieSettings.isActive || session == null) return
+        if (movieSettings.sourceMode == HsAiSourceMode.FILE) return
+        if (prewarmNoNextEp || prewarmState == PrewarmLifecycleState.COMPLETE || prewarmState == PrewarmLifecycleState.FAILED) {
+            return
+        }
+        if (prewarmJob?.isActive == true) return
+        if (currentPrewarmAllowance() == PrewarmAllowance.NONE) return
+        val targetGen = generation
+        val myPreGen = ++prewarmGeneration
+        prewarmJob = scope.launch {
+            runPrewarmLoop(targetGen, myPreGen)
+        }
+    }
+
+    private suspend fun runPrewarmLoop(targetGen: Int, myPreGen: Int) {
+        val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+        if (prewarmCandidate == null && prewarmAttemptedForEpToken != currentEpisodeToken) {
+            prewarmState = PrewarmLifecycleState.RESOLVING
+            prewarmAttemptedForEpToken = currentEpisodeToken
+            val cand = runCatching { host.resolveNextEpisodeCandidate() }.getOrNull()
+            if (!currentCoroutineContext().isActive || targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) return
+            val curEp = host.currentEpisode()
+            val sameEpisode = cand != null && curEp != null && cand.episode.id != 0 && cand.episode.id == curEp.id
+            if (cand == null || cand.streamUrl.isBlank() || sameEpisode) {
+                prewarmNoNextEp = true
+                prewarmState = PrewarmLifecycleState.IDLE
+                return
+            }
+            prewarmCandidate = cand
+            val nextMediaId = resolveMediaId(cand.episode, cand.streamUrl)
+            prewarmEpisodeToken = "${nextMediaId}|${cand.episode.id}|${cand.streamUrl}"
+        }
+
+        val cand = prewarmCandidate ?: return
+        if (prewarmSession == null) {
+            if (!createPrewarmSession(serverUrl, cand, targetGen, myPreGen)) return
+        }
+
+        while (currentCoroutineContext().isActive && targetGen == generation && myPreGen == prewarmGeneration && movieSettings.isActive) {
+            val activePre = prewarmSession ?: break
+            val allowance = currentPrewarmAllowance()
+            if (allowance == PrewarmAllowance.NONE) {
+                prewarmState = when {
+                    prewarmComplete -> PrewarmLifecycleState.COMPLETE
+                    prewarmStage1Ready -> PrewarmLifecycleState.STAGE1_HOLDING
+                    else -> PrewarmLifecycleState.IDLE
+                }
+                return
+            }
+            val stage2Unlocked = allowance == PrewarmAllowance.STAGE2_FULL
+            if (!stage2Unlocked && prewarmStage1Ready) {
+                prewarmState = PrewarmLifecycleState.STAGE1_HOLDING
+                delay(2000L)
+                continue
+            }
+
+            prewarmState = if (stage2Unlocked) PrewarmLifecycleState.STAGE2_ACTIVE else PrewarmLifecycleState.STAGE1_ACTIVE
+            val targetSec = if (stage2Unlocked) {
+                maxOf(PREWARM_STAGE1_LIMIT_SEC, hubConfig?.bufferTargetSeconds ?: 185.0)
+            } else {
+                PREWARM_STAGE1_LIMIT_SEC
+            }
+            val resp = HsAiDubApiClient.getSegments(
+                serverUrl = serverUrl,
+                sessionId = activePre.sessionId,
+                token = activePre.token,
+                fromSec = 0.0,
+                voiceId = prewarmVoiceId,
+                emotionMode = prewarmEmotionMode,
+                targetSeconds = targetSec,
+                includeAudio = movieSettings.dubEnabled,
+                priority = 3,
+            )
+            if (!currentCoroutineContext().isActive || targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) return
+            if (resp == null) {
+                delay(PREWARM_DEFERRED_DELAY_MS)
+                continue
+            }
+            if (resp.preparationError.isNotBlank() && prewarmCues.isEmpty()) {
+                prewarmState = PrewarmLifecycleState.FAILED
+                return
+            }
+
+            val cleanSubs = resp.subtitles.filterNot { it.hardsubOcr && isHallucinatedOcrText(it.textVi) }
+            mergeIncomingCuesInto(prewarmCues, cleanSubs)
+            if (resp.readyUntil > 0.0) {
+                addRangeInto(prewarmCoveredRanges, 0.0, resp.readyUntil)
+                prewarmReadyUntilSec = maxOf(prewarmReadyUntilSec, resp.readyUntil)
+            }
+            prewarmPreparing = resp.preparing
+            prewarmComplete = resp.complete
+            prewarmStage1Ready = resp.stage1Ready || resp.complete || resp.readyUntil >= PREWARM_STAGE1_LIMIT_SEC - 5.0
+
+            resp.hlsRelay?.let { pumpPrewarmHlsRelayAsync(activePre, it, cand, targetGen, myPreGen) }
+            resp.audioRelay?.let { pumpPrewarmAudioRelayAsync(activePre, it, cand, targetGen, myPreGen) }
+            if (movieSettings.dubEnabled) {
+                prefetchPrewarmOpeningAudio(cleanSubs, targetGen, myPreGen)
+            }
+
+            if (prewarmComplete) {
+                prewarmState = PrewarmLifecycleState.COMPLETE
+                return
+            }
+            if (resp.deferred) {
+                delay(PREWARM_DEFERRED_DELAY_MS)
+                continue
+            }
+            if (!stage2Unlocked && prewarmStage1Ready) {
+                prewarmState = PrewarmLifecycleState.STAGE1_HOLDING
+                delay(2000L)
+                continue
+            }
+            delay(if (resp.preparing) PREWARM_IDLE_PUMP_DELAY_MS else 2500L)
+        }
+    }
+
+    private suspend fun createPrewarmSession(
+        serverUrl: String,
+        cand: NextEpisodeCandidate,
+        targetGen: Int,
+        myPreGen: Int,
+    ): Boolean {
+        if (currentPrewarmAllowance() == PrewarmAllowance.NONE) return false
+        val identity = buildIdentityForEpisode(
+            ep = cand.episode,
+            loadResp = cand.loadResponse ?: host.currentLoadResponse(),
+            fallbackMediaKey = currentMediaId.ifBlank { resolveMediaId(cand.episode, cand.streamUrl) },
+        )
+        var chosenMode = movieSettings.sourceMode
+        var inlineCuesJson: JSONArray? = null
+        var subtitleUrl: String? = null
+        var enableAsr = false
+        var playlistUrl: String? = null
+        var playlistText: String? = null
+        val resolvedVideoUrl = cand.streamUrl
+
+        when (chosenMode) {
+            HsAiSourceMode.FILE -> return false
+            HsAiSourceMode.SUB -> {
+                val target = pickTargetSubtitle(cand.subtitles, "") ?: run {
+                    prewarmNoNextEp = true
+                    return false
+                }
+                val parsed = resolveSubtitleCues(target)
+                if (parsed.isNotEmpty()) {
+                    inlineCuesJson = HsAiSubtitleParser.toInlineCuesJson(parsed)
+                } else {
+                    subtitleUrl = target.url
+                }
+            }
+            HsAiSourceMode.OCR, HsAiSourceMode.AUDIO -> {
+                enableAsr = true
+                if (resolvedVideoUrl.isM3u8Url()) {
+                    val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
+                        m3u8Url = resolvedVideoUrl,
+                        referer = cand.referer,
+                        headers = cand.streamHeaders,
+                        webViewTextFetcher = null,
+                    )
+                    if (resolved != null) {
+                        playlistUrl = resolved.playlistUrl
+                        playlistText = resolved.playlistText
+                    }
+                }
+            }
+            HsAiSourceMode.AUTO -> {
+                val autoSub = pickTargetSubtitle(cand.subtitles, "")
+                if (autoSub != null) {
+                    val parsed = resolveSubtitleCues(autoSub)
+                    if (parsed.isNotEmpty()) {
+                        inlineCuesJson = HsAiSubtitleParser.toInlineCuesJson(parsed)
+                    } else {
+                        subtitleUrl = autoSub.url
+                    }
+                } else if (resolvedVideoUrl.isM3u8Url()) {
+                    enableAsr = true
+                    val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
+                        m3u8Url = resolvedVideoUrl,
+                        referer = cand.referer,
+                        headers = cand.streamHeaders,
+                        webViewTextFetcher = null,
+                    )
+                    if (resolved != null) {
+                        playlistUrl = resolved.playlistUrl
+                        playlistText = resolved.playlistText
+                    }
+                } else {
+                    enableAsr = true
+                    chosenMode = HsAiSourceMode.AUDIO
+                }
+            }
+        }
+
+        if (currentPrewarmAllowance() == PrewarmAllowance.NONE ||
+            targetGen != generation ||
+            myPreGen != prewarmGeneration ||
+            !movieSettings.isActive
+        ) {
+            return false
+        }
+
+        val voice = effectiveVoiceId()
+        val emotion = movieSettings.emotionMode.wireValue
+        val payload = JSONObject()
+            .put("bvid", identity.bvid)
+            .put("cid", identity.cid)
+            .put("page", identity.page)
+            .put("platform", identity.platform)
+            .put("title", identity.title)
+            .put("url", cand.referer.ifBlank { resolvedVideoUrl })
+            .put("streamReferer", cand.referer)
+            .put("sourceMode", chosenMode.wireValue)
+            .put("voice", voice)
+            .put("emotionMode", emotion)
+            .put("enableAsr", enableAsr)
+            .put("duration", 0.0)
+            .put("initialFrom", 0.0)
+            .put("videoUrl", playlistUrl ?: resolvedVideoUrl)
+            .put("isPrewarm", true)
+        session?.sessionId?.takeIf { it.isNotBlank() }?.let { payload.put("parentSessionId", it) }
+        if (!subtitleUrl.isNullOrBlank()) payload.put("subtitleUrl", subtitleUrl)
+        if (inlineCuesJson != null) payload.put("inlineCues", inlineCuesJson)
+        if (!playlistText.isNullOrBlank()) {
+            payload.put("hlsPlaylistUrl", playlistUrl ?: resolvedVideoUrl)
+            payload.put("hlsPlaylistText", playlistText)
+        }
+
+        val created = HsAiDubApiClient.createSession(serverUrl, payload)
+        if (created == null) {
+            prewarmState = PrewarmLifecycleState.FAILED
+            return false
+        }
+        if (targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) {
+            CoroutineScope(Dispatchers.IO).launch {
+                HsAiDubApiClient.cancelSession(serverUrl, created.sessionId, created.token)
+            }
+            return false
+        }
+
+        prewarmSession = created
+        prewarmVoiceId = voice
+        prewarmEmotionMode = emotion
+        prewarmPlaylistUrl = playlistUrl
+        prewarmPlaylistText = playlistText
+        prewarmSubmittedPlaylist = !playlistText.isNullOrBlank()
+        created.hlsRelay?.let { pumpPrewarmHlsRelayAsync(created, it, cand, targetGen, myPreGen) }
+        created.audioRelay?.let { pumpPrewarmAudioRelayAsync(created, it, cand, targetGen, myPreGen) }
+        return true
+    }
+
+    private fun pumpPrewarmHlsRelayAsync(
+        activePre: HsAiSessionCreated,
+        instruction: HsAiHlsRelayInstruction,
+        cand: NextEpisodeCandidate,
+        targetGen: Int,
+        myPreGen: Int,
+    ) {
+        lateinit var relayJob: Job
+        relayJob = scope.launch {
+            if (targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) return@launch
+            if (currentPrewarmAllowance() == PrewarmAllowance.NONE) return@launch
+            val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+            if (instruction.mode == "playlist" && !prewarmSubmittedPlaylist && instruction.m3u8Url.isNotBlank()) {
+                prewarmSubmittedPlaylist = true
+                val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
+                    m3u8Url = instruction.m3u8Url,
+                    referer = instruction.referer.ifBlank { cand.referer },
+                    headers = cand.streamHeaders,
+                    webViewTextFetcher = null,
+                )
+                if (resolved != null && isActive && targetGen == generation && myPreGen == prewarmGeneration) {
+                    prewarmPlaylistUrl = resolved.playlistUrl
+                    prewarmPlaylistText = resolved.playlistText
+                    val followUp = HsAiDubApiClient.submitHlsPlaylist(
+                        serverUrl = serverUrl,
+                        sessionId = activePre.sessionId,
+                        token = activePre.token,
+                        playlistUrl = resolved.playlistUrl,
+                        playlistText = resolved.playlistText,
+                    )
+                    if (followUp != null && isActive && targetGen == generation && myPreGen == prewarmGeneration) {
+                        pumpPrewarmHlsRelayAsync(activePre, followUp, cand, targetGen, myPreGen)
+                    }
+                }
+                return@launch
+            }
+
+            if (instruction.mode == "segments" && instruction.batches.isNotEmpty()) {
+                for (batch in instruction.batches) {
+                    if (!isActive || targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) break
+                    if (currentPrewarmAllowance() == PrewarmAllowance.NONE) break
+                    if (!prewarmUploadedBatchKeys.add(batch.batchKey)) continue
+                    try {
+                        val normalized = HsAiHlsRelayHelper.fetchAndNormalizeRelayBatchWithPts(
+                            batch = batch,
+                            defaultHeaders = cand.streamHeaders,
+                            webViewBytesFetcher = null,
+                            onSegmentPts = { _, _, _ -> },
+                        )
+                        if (normalized == null || normalized.bytes.isEmpty()) {
+                            prewarmUploadedBatchKeys.remove(batch.batchKey)
+                            continue
+                        }
+                        if (!isActive || targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) {
+                            prewarmUploadedBatchKeys.remove(batch.batchKey)
+                            break
+                        }
+                        val nextRelay = HsAiDubApiClient.uploadHlsBatch(
+                            serverUrl = serverUrl,
+                            sessionId = activePre.sessionId,
+                            token = activePre.token,
+                            batchKey = batch.batchKey,
+                            buffer = normalized.bytes,
+                            segPtsHeader = normalized.segPtsHeader,
+                        )
+                        if (nextRelay != null && isActive && targetGen == generation && myPreGen == prewarmGeneration) {
+                            pumpPrewarmHlsRelayAsync(activePre, nextRelay, cand, targetGen, myPreGen)
+                        } else if (nextRelay == null) {
+                            prewarmUploadedBatchKeys.remove(batch.batchKey)
+                        }
+                    } catch (ce: CancellationException) {
+                        prewarmUploadedBatchKeys.remove(batch.batchKey)
+                        throw ce
+                    }
+                }
+            }
+        }
+        prewarmHlsRelayJobs.add(relayJob)
+        relayJob.invokeOnCompletion { prewarmHlsRelayJobs.remove(relayJob) }
+    }
+
+    private fun pumpPrewarmAudioRelayAsync(
+        activePre: HsAiSessionCreated,
+        instruction: HsAiAudioRelayInstruction,
+        cand: NextEpisodeCandidate,
+        targetGen: Int,
+        myPreGen: Int,
+    ) {
+        scope.launch {
+            if (targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) return@launch
+            if (currentPrewarmAllowance() == PrewarmAllowance.NONE) return@launch
+            val mediaUrl = instruction.mediaUrl.ifBlank { cand.streamUrl }
+            if (mediaUrl.isBlank()) return@launch
+            val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+            val referer = instruction.referer.ifBlank { cand.referer }
+            if (!prewarmAudioRelayStage1Uploaded) {
+                prewarmAudioRelayStage1Uploaded = true
+                val slice = HsAiHlsRelayHelper.fetchMediaSlice(
+                    mediaUrl = mediaUrl,
+                    referer = referer,
+                    startByte = 0L,
+                    endByte = instruction.stage1Bytes.coerceAtLeast(380_000L),
+                ) ?: return@launch
+                if (targetGen != generation || myPreGen != prewarmGeneration) return@launch
+                HsAiDubApiClient.uploadAudioRelay(
+                    serverUrl = serverUrl,
+                    sessionId = activePre.sessionId,
+                    token = activePre.token,
+                    stage = "1",
+                    mimeType = "audio/mp4",
+                    totalBytes = 0L,
+                    offsetSec = 0.0,
+                    buffer = slice,
+                )
+            }
+        }
+    }
+
+    private fun prefetchPrewarmOpeningAudio(
+        incoming: List<HsAiSubtitleCue>,
+        targetGen: Int,
+        myPreGen: Int,
+    ) {
+        val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+        val expectedVoice = prewarmVoiceId
+        val expectedEmotion = prewarmEmotionMode
+        val openingCues = incoming.filter {
+            it.startSec <= PREWARM_PROMOTION_HEAD_SEC &&
+                it.audioReady &&
+                !it.silentCue &&
+                !it.audioUrl.isNullOrBlank() &&
+                (it.voiceId.isBlank() || it.voiceId == expectedVoice)
+        }.take(PREWARM_PROMOTION_MAX_FILES)
+
+        for (cue in openingCues) {
+            if (currentPrewarmAllowance() == PrewarmAllowance.NONE) break
+            val key = "${cue.voiceId}:$expectedEmotion:${cue.audioUrl.orEmpty()}"
+            if (prewarmAudioFilesByKey.containsKey(key) || !prewarmDownloadingAudioKeys.add(key)) continue
+            val url = cue.audioUrl ?: continue
+            lateinit var job: Job
+            job = scope.launch {
+                try {
+                    val file = HsAiDubApiClient.fetchCachedAudioFile(appContext, serverUrl, url)
+                    if (file != null && isActive && targetGen == generation && myPreGen == prewarmGeneration) {
+                        if (cue.audioDurationSec <= 0.0) {
+                            withContext(Dispatchers.IO) {
+                                dubAudioPlayer.probeAudioDurationSec(file)
+                            }
+                        }
+                        prewarmAudioFilesByKey[key] = file
+                    }
+                } finally {
+                    prewarmDownloadingAudioKeys.remove(key)
+                }
+            }
+            prewarmPrefetchJobs.add(job)
+            job.invokeOnCompletion { prewarmPrefetchJobs.remove(job) }
+        }
+    }
+
+    private fun promotePrewarmToForeground(
+        episode: ResultEpisode?,
+        fallbackUrl: String,
+        mediaId: String,
+        epToken: String,
+        loadedSettings: HsAiMovieSettings,
+    ) {
+        prewarmGeneration += 1
+        prewarmJob?.cancel()
+        prewarmJob = null
+        synchronized(prewarmPrefetchJobs) { prewarmPrefetchJobs.toList().also { prewarmPrefetchJobs.clear() } }.forEach { it.cancel() }
+        synchronized(prewarmHlsRelayJobs) { prewarmHlsRelayJobs.toList().also { prewarmHlsRelayJobs.clear() } }.forEach { it.cancel() }
+
+        val promotedSession = prewarmSession ?: return
+        val promotedCues = prewarmCues.toList()
+        val promotedAudio = HashMap(prewarmAudioFilesByKey)
+        val promotedRanges = prewarmCoveredRanges.map { it.clone() }
+        val promotedReadyUntil = prewarmReadyUntilSec
+        val promotedComplete = prewarmComplete
+        val promotedPreparing = prewarmPreparing
+        val promotedPlaylistText = prewarmPlaylistText
+        val promotedSubmittedPlaylist = prewarmSubmittedPlaylist
+        val promotedBatchKeys = prewarmUploadedBatchKeys.toList()
+        val promotedAudioWindows = prewarmUploadedAudioRelayWindows.toList()
+        val promotedAudioStage1 = prewarmAudioRelayStage1Uploaded
+        resetPrewarmLocalFields()
+
+        // Clean up Episode 1 foreground session (prewarmSession is already detached so it stays alive).
+        stopSession(clearStatus = true)
+
+        val myGen = ++generation
+        currentMediaId = mediaId
+        currentEpisodeToken = epToken
+        autoRecoveredPoisonedCache = false
+        forceBottomOcrRecovery = false
+        movieSettings = loadedSettings
+        overlayView?.applyStyle(movieSettings.neonText, movieSettings.maskHardsubBox)
+        host.onActiveStateChanged(movieSettings.isActive)
+        applyConfiguredOriginalVolume()
+
+        session = promotedSession
+        sessionStartedStreamUrl = fallbackUrl
+        sessionAttemptedStreamUrl = fallbackUrl
+        sessionResolvedStreamUrl = fallbackUrl
+        isConnectingSession = false
+        isAwaitingSeekTranslation = false
+        cues.addAll(promotedCues)
+        audioFilesByKey.putAll(promotedAudio)
+        coveredRanges.addAll(promotedRanges)
+        readyUntilSec = promotedReadyUntil
+        isComplete = promotedComplete
+        isServerPreparing = !promotedComplete && promotedPreparing
+        submittedClientPlaylist = promotedSubmittedPlaylist
+        uploadedBatchKeys.addAll(promotedBatchKeys)
+        uploadedAudioRelayWindows.addAll(promotedAudioWindows)
+        audioRelayStage1Uploaded = promotedAudioStage1
+        if (!promotedPlaylistText.isNullOrBlank()) {
+            hlsTimeMapper.setPlaylist(promotedPlaylistText)
+            host.syncExistingExoHlsState()
+        }
+
+        val startSec = currentCuePositionSec()
+        val needsHold = shouldHoldPlaybackForBuffer(
+            dubEnabled = movieSettings.dubEnabled,
+            hasSession = true,
+            isComplete = isComplete,
+            isServerPreparing = isServerPreparing,
+            readyUntilSec = getCoveredUntil(startSec),
+            effectiveSec = startSec - (movieSettings.syncDelayMs / 1000.0),
+            cues = cues,
+            hasCachedAudio = { audioFilesByKey.containsKey(audioCacheKey(it)) },
+            subVisible = movieSettings.subVisible,
+            isConnecting = false,
+            isAwaitingSeek = false,
+        )
+        if (needsHold) {
+            isPausedByBuffer = true
+            wantsAutoResumeWhenReady = true
+            if (!host.isSettingsDialogOpen()) {
+                wasPauseDispatchedForHold = true
+                host.setPausedForBuffering(true)
+            }
+            overlayView?.showStatus("Đang hoàn thiện thuyết minh AI...")
+        } else {
+            isPausedByBuffer = false
+            wantsAutoResumeWhenReady = true
+            wasPauseDispatchedForHold = false
+            overlayView?.showStatus("Sẵn sàng thuyết minh AI (Đã tải trước)", 2200L)
+        }
+
+        startTickLoop()
+        startPollingLoop(myGen, initialPriority = 1)
+        startHeartbeatLoop(myGen)
+    }
+
     private fun shortHash(value: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         return digest.take(6).joinToString("") { "%02x".format(it) }
@@ -1509,10 +2182,66 @@ class HsAiNarrationController(
         private const val SEEK_DEBOUNCE_MS = 220L
         private const val SEEK_LOW_BUFFER_SEC = 15.0
         private const val HEALTHY_BUFFER_AHEAD_SEC = 25.0
+        internal const val PREWARM_MIN_FOREGROUND_AHEAD_SEC = 75.0
+        internal const val PREWARM_STAGE1_LIMIT_SEC = 185.0
+        internal const val PREWARM_PROMOTION_HEAD_SEC = 60.0
+        internal const val PREWARM_PROMOTION_MAX_FILES = 8
+        private const val PREWARM_IDLE_PUMP_DELAY_MS = 1800L
+        private const val PREWARM_DEFERRED_DELAY_MS = 4500L
         internal const val MAX_PRE_SHIFT_SEC = 0.20
         private const val MIN_TURN_GAP_SEC = 0.04
         private const val MAX_DRIFT_SEC = 6.0
         private const val CUE_OVERFLOW_TOLERANCE_SEC = 2.4
+
+        internal fun shouldAllowNextEpisodePrewarm(
+            isActive: Boolean,
+            isConnecting: Boolean,
+            isAwaitingSeek: Boolean,
+            isPausedByBuffer: Boolean,
+            isHostPlaying: Boolean,
+            foregroundHasSession: Boolean,
+            foregroundComplete: Boolean,
+            foregroundPreparing: Boolean,
+            foregroundReadyUntilSec: Double,
+            foregroundEffectiveSec: Double,
+            foregroundPendingAudioDownloads: Int,
+            foregroundActiveHlsRelayJobs: Int,
+        ): PrewarmAllowance {
+            if (!isActive || isConnecting || isAwaitingSeek || isPausedByBuffer || !isHostPlaying || !foregroundHasSession) {
+                return PrewarmAllowance.NONE
+            }
+            val ep1FullyDone = foregroundComplete &&
+                !foregroundPreparing &&
+                foregroundPendingAudioDownloads == 0 &&
+                foregroundActiveHlsRelayJobs == 0
+            if (ep1FullyDone) {
+                return PrewarmAllowance.STAGE2_FULL
+            }
+            val aheadSec = foregroundReadyUntilSec - foregroundEffectiveSec
+            return if (aheadSec >= PREWARM_MIN_FOREGROUND_AHEAD_SEC) {
+                PrewarmAllowance.STAGE1_HEAD
+            } else {
+                PrewarmAllowance.NONE
+            }
+        }
+
+        private fun addRangeInto(ranges: MutableList<DoubleArray>, startSec: Double, endSec: Double) {
+            val s = maxOf(0.0, startSec)
+            val e = maxOf(s, endSec)
+            if (!s.isFinite() || !e.isFinite() || e <= s + 0.05) return
+            ranges += doubleArrayOf(s, e)
+            ranges.sortBy { it[0] }
+            val merged = ArrayList<DoubleArray>(ranges.size)
+            for (r in ranges) {
+                if (merged.isEmpty() || r[0] > merged.last()[1] + 0.6) {
+                    merged += doubleArrayOf(r[0], r[1])
+                } else {
+                    merged.last()[1] = maxOf(merged.last()[1], r[1])
+                }
+            }
+            ranges.clear()
+            ranges.addAll(merged)
+        }
 
         internal fun companionCueIdentityKey(cue: HsAiSubtitleCue): String =
             cue.cueId.takeIf { it.isNotBlank() } ?: "${cue.startSec}:${cue.endSec}"

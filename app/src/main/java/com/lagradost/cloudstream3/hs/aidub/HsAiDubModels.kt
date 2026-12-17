@@ -188,6 +188,8 @@ data class HsAiSegmentsResponse(
     val audioRelay: HsAiAudioRelayInstruction? = null,
     val hlsSyncAnchors: List<HsAiHlsSyncAnchor> = emptyList(),
     val subtitles: List<HsAiSubtitleCue> = emptyList(),
+    val deferred: Boolean = false,
+    val stage1Ready: Boolean = false,
 )
 
 object HsAiDefaultVoices {

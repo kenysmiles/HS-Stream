@@ -885,6 +885,129 @@ class HsAiDubUnitTest {
         )
     }
 
+    @Test
+    fun narrationController_hybridNextEpisodePrewarmStagesAndPreemption() {
+        assertEquals(
+            HsAiNarrationController.PrewarmAllowance.NONE,
+            HsAiNarrationController.shouldAllowNextEpisodePrewarm(
+                isActive = false,
+                isConnecting = false,
+                isAwaitingSeek = false,
+                isPausedByBuffer = false,
+                isHostPlaying = true,
+                foregroundHasSession = true,
+                foregroundComplete = true,
+                foregroundPreparing = false,
+                foregroundReadyUntilSec = 300.0,
+                foregroundEffectiveSec = 10.0,
+                foregroundPendingAudioDownloads = 0,
+                foregroundActiveHlsRelayJobs = 0,
+            ),
+        )
+        assertEquals(
+            HsAiNarrationController.PrewarmAllowance.NONE,
+            HsAiNarrationController.shouldAllowNextEpisodePrewarm(
+                isActive = true,
+                isConnecting = false,
+                isAwaitingSeek = false,
+                isPausedByBuffer = true,
+                isHostPlaying = true,
+                foregroundHasSession = true,
+                foregroundComplete = false,
+                foregroundPreparing = false,
+                foregroundReadyUntilSec = 150.0,
+                foregroundEffectiveSec = 10.0,
+                foregroundPendingAudioDownloads = 0,
+                foregroundActiveHlsRelayJobs = 0,
+            ),
+        )
+        assertEquals(
+            HsAiNarrationController.PrewarmAllowance.NONE,
+            HsAiNarrationController.shouldAllowNextEpisodePrewarm(
+                isActive = true,
+                isConnecting = false,
+                isAwaitingSeek = false,
+                isPausedByBuffer = false,
+                isHostPlaying = false,
+                foregroundHasSession = true,
+                foregroundComplete = true,
+                foregroundPreparing = false,
+                foregroundReadyUntilSec = 300.0,
+                foregroundEffectiveSec = 10.0,
+                foregroundPendingAudioDownloads = 0,
+                foregroundActiveHlsRelayJobs = 0,
+            ),
+        )
+        assertEquals(
+            HsAiNarrationController.PrewarmAllowance.NONE,
+            HsAiNarrationController.shouldAllowNextEpisodePrewarm(
+                isActive = true,
+                isConnecting = false,
+                isAwaitingSeek = false,
+                isPausedByBuffer = false,
+                isHostPlaying = true,
+                foregroundHasSession = true,
+                foregroundComplete = false,
+                foregroundPreparing = true,
+                foregroundReadyUntilSec = 84.0,
+                foregroundEffectiveSec = 10.0,
+                foregroundPendingAudioDownloads = 0,
+                foregroundActiveHlsRelayJobs = 0,
+            ),
+        )
+        assertEquals(
+            HsAiNarrationController.PrewarmAllowance.STAGE1_HEAD,
+            HsAiNarrationController.shouldAllowNextEpisodePrewarm(
+                isActive = true,
+                isConnecting = false,
+                isAwaitingSeek = false,
+                isPausedByBuffer = false,
+                isHostPlaying = true,
+                foregroundHasSession = true,
+                foregroundComplete = false,
+                foregroundPreparing = true,
+                foregroundReadyUntilSec = 90.0,
+                foregroundEffectiveSec = 10.0,
+                foregroundPendingAudioDownloads = 1,
+                foregroundActiveHlsRelayJobs = 0,
+            ),
+        )
+        assertEquals(
+            HsAiNarrationController.PrewarmAllowance.STAGE1_HEAD,
+            HsAiNarrationController.shouldAllowNextEpisodePrewarm(
+                isActive = true,
+                isConnecting = false,
+                isAwaitingSeek = false,
+                isPausedByBuffer = false,
+                isHostPlaying = true,
+                foregroundHasSession = true,
+                foregroundComplete = true,
+                foregroundPreparing = false,
+                foregroundReadyUntilSec = 120.0,
+                foregroundEffectiveSec = 10.0,
+                foregroundPendingAudioDownloads = 2,
+                foregroundActiveHlsRelayJobs = 0,
+            ),
+        )
+        assertEquals(
+            HsAiNarrationController.PrewarmAllowance.STAGE2_FULL,
+            HsAiNarrationController.shouldAllowNextEpisodePrewarm(
+                isActive = true,
+                isConnecting = false,
+                isAwaitingSeek = false,
+                isPausedByBuffer = false,
+                isHostPlaying = true,
+                foregroundHasSession = true,
+                foregroundComplete = true,
+                foregroundPreparing = false,
+                foregroundReadyUntilSec = 120.0,
+                foregroundEffectiveSec = 10.0,
+                foregroundPendingAudioDownloads = 0,
+                foregroundActiveHlsRelayJobs = 0,
+            ),
+        )
+    }
+
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

@@ -2,6 +2,13 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.12
+
+- bổ sung cơ chế **tải trước thuyết minh & Vietsub AI cho tập tiếp theo** theo mô hình 2 giai đoạn kết hợp (`HsAiNarrationController`, `GeneratorPlayer`, `HsAiDubModels`, `HsAiDubApiClient`):
+  - **Giai đoạn 1 (~3 phút đầu)**: chỉ chạy ngầm ở mức ưu tiên thấp (`priority = 3`) khi tập hiện tại đã có vùng đệm an toàn (`>= 75s` trên app);
+  - **Giai đoạn 2 (Trọn tập)**: tự động mở khóa xử lý toàn bộ tập tiếp theo sau khi tập hiện tại đã hoàn tất 100%;
+  - tự động tạm dừng/nhường tài nguyên ngay khi tập đang xem tua (`seek`), tạm dừng chờ đệm hoặc đổi giọng/cảm xúc, và thăng cấp **0ms** kèm file âm thanh mở đầu đã cache khi chuyển sang tập kế tiếp.
+
 ## 2.0.11
 
 - đồng bộ trực tiếp 4 nguồn phim mới từ `HS-Phim-Web`: `VsMov`, `PhimHDC`, `HHTQ`, `Phim Lồng Tiếng` (bao gồm giải mã AES/playlist, tìm tên miền động qua `.txt`, và sửa phát nguồn Embed của `Phim Lồng Tiếng`);

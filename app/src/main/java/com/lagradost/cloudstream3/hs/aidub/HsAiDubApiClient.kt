@@ -212,6 +212,8 @@ object HsAiDubApiClient {
             audioRelay = parseAudioRelay(json.optJSONObject("audioRelay")),
             hlsSyncAnchors = syncAnchors,
             subtitles = subs,
+            deferred = json.optBoolean("deferred", false),
+            stage1Ready = json.optBoolean("stage1Ready", false),
         )
     }
 

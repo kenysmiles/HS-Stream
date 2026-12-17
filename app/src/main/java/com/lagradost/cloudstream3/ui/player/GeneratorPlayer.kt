@@ -143,10 +143,12 @@ import com.lagradost.cloudstream3.utils.setText
 import com.lagradost.cloudstream3.utils.txt
 import com.lagradost.cloudstream3.utils.videoskip.VideoSkipStamp
 import com.lagradost.safefile.SafeFile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.Serializable
 import java.util.Calendar
@@ -2821,6 +2823,70 @@ class GeneratorPlayer : FullScreenPlayer() {
 
                 override suspend fun webViewFetchBytes(url: String): ByteArray? =
                     hsEmbedController?.fetchBytesInWebView(url)
+
+                override suspend fun resolveNextEpisodeCandidate(): HsAiNarrationController.NextEpisodeCandidate? {
+                    val episodes = allMeta ?: return null
+                    if (episodes.isEmpty()) return null
+                    val current = currentEpisode()
+                    val curIdx = if (current != null) {
+                        episodes.indexOfFirst { it == current || (it.id != 0 && it.id == current.id) }
+                    } else {
+                        -1
+                    }
+                    val nextEp = (nextMeta as? ResultEpisode)
+                        ?: if (curIdx >= 0) episodes.getOrNull(curIdx + 1) else null
+                    val nextIdx = nextEp?.let { ep ->
+                        episodes.indexOfFirst { it == ep || (it.id != 0 && it.id == ep.id) }
+                    } ?: -1
+                    if (nextEp == null || nextIdx < 0) return null
+
+                    val gen = (viewModel.generator as? RepoLinkGenerator) ?: return null
+                    val linksList = ArrayList<ExtractorLink>()
+                    val subsList = ArrayList<SubtitleData>()
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            gen.generateLinks(
+                                clearCache = false,
+                                sourceTypes = LOADTYPE_INAPP,
+                                callback = { pair ->
+                                    pair.first?.let { link ->
+                                        synchronized(linksList) { linksList.add(link) }
+                                    }
+                                },
+                                subtitleCallback = { sub ->
+                                    synchronized(subsList) { subsList.add(sub) }
+                                },
+                                offset = nextIdx,
+                                isCasting = false,
+                            )
+                        }
+                    }
+
+                    val directLinks = synchronized(linksList) {
+                        linksList.filter { link ->
+                            val url = link.url.trim()
+                            val isHttp = url.startsWith("http://", true) || url.startsWith("https://", true)
+                            isHttp &&
+                                link.type != ExtractorLinkType.MAGNET &&
+                                link.type != ExtractorLinkType.TORRENT &&
+                                !HsEmbedPlayback.isWebViewEmbed(link)
+                        }.sortedBy { link ->
+                            -getLinkPriority(currentQualityProfile, link)
+                        }
+                    }
+                    val chosen = directLinks.firstOrNull() ?: return null
+                    val epReferer = runCatching {
+                        JSONObject(nextEp.data).optString("referer")
+                    }.getOrNull().orEmpty()
+                    return HsAiNarrationController.NextEpisodeCandidate(
+                        episode = nextEp,
+                        loadResponse = currentLoadResponse(),
+                        streamUrl = chosen.url.trim(),
+                        referer = chosen.referer.takeIf { it.isNotBlank() } ?: epReferer,
+                        streamHeaders = chosen.headers,
+                        subtitles = synchronized(subsList) { subsList.toList() },
+                    )
+                }
 
                 override fun onActiveStateChanged(isActive: Boolean) {
                     playerBinding?.playerAiDubBtt?.text = if (isActive) {

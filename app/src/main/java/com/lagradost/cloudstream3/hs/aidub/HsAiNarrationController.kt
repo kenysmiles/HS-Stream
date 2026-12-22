@@ -1274,6 +1274,13 @@ class HsAiNarrationController(
         }
     }
 
+    private fun isCueVoiceCompatible(cueVoiceId: String, expectedVoice: String): Boolean {
+        if (cueVoiceId.isBlank() || cueVoiceId == expectedVoice) return true
+        val choices = hubConfig?.voices
+        if (choices.isNullOrEmpty()) return true
+        return choices.none { it.id == expectedVoice }
+    }
+
     private fun prefetchUpcomingAudio(incoming: List<HsAiSubtitleCue>, currentSec: Double, targetGen: Int) {
         val expectedVoice = effectiveVoiceId()
         val targetVoiceEpoch = voiceEpoch
@@ -1284,7 +1291,7 @@ class HsAiNarrationController(
                     it.audioReady &&
                     !it.silentCue &&
                     !it.audioUrl.isNullOrBlank() &&
-                    (it.voiceId.isBlank() || it.voiceId == expectedVoice)
+                    isCueVoiceCompatible(it.voiceId, expectedVoice)
             }
             .sortedBy { it.startSec }
             .take(MAX_PREFETCH_CUES)
@@ -1509,7 +1516,7 @@ class HsAiNarrationController(
                     it.audioReady &&
                     !it.silentCue &&
                     !it.audioUrl.isNullOrBlank() &&
-                    (it.voiceId.isBlank() || it.voiceId == effectiveVoiceId()) &&
+                    isCueVoiceCompatible(it.voiceId, effectiveVoiceId()) &&
                     !audioFilesByKey.containsKey(audioCacheKey(it)) &&
                     !downloadingAudioKeys.contains(audioCacheKey(it))
             }) {

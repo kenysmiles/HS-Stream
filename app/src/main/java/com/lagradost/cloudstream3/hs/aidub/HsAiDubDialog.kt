@@ -153,16 +153,17 @@ object HsAiDubDialog {
         }
 
         val voices = controller.getVoiceChoices()
-        val activeVoiceId = HsAiDefaultVoices.sanitizeVoiceId(
-            working.voiceId.ifBlank { HsAiDubPreferences.getDefaultVoiceId(context) }
-        )
+        val activeVoiceId = working.voiceId.trim()
+            .takeIf { it.isNotBlank() && voices.any { v -> v.id == it } }
+            ?: controller.effectiveVoiceId()
         val currentVoiceLabel = voices.firstOrNull { it.id == activeVoiceId }?.formattedTitle()
-            ?: "Thục Đoan (Miền Nam) (VieNeu)"
+            ?: voices.firstOrNull()?.formattedTitle()
+            ?: activeVoiceId
         val voiceRow = actionRow("Giọng đọc", currentVoiceLabel) { row ->
             val labels = voices.map { it.formattedTitle() }
-            val curId = HsAiDefaultVoices.sanitizeVoiceId(
-                working.voiceId.ifBlank { HsAiDubPreferences.getDefaultVoiceId(context) }
-            )
+            val curId = working.voiceId.trim()
+                .takeIf { it.isNotBlank() && voices.any { v -> v.id == it } }
+                ?: controller.effectiveVoiceId()
             val curIdx = voices.indexOfFirst { it.id == curId }.coerceAtLeast(0)
             act?.showDialog(labels, curIdx, "Chọn giọng thuyết minh AI", true, {}) { idx ->
                 val picked = voices[idx]

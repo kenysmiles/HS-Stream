@@ -18,11 +18,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -157,7 +159,13 @@ class HsAiNarrationController(
     private val cues = ArrayList<HsAiSubtitleCue>()
     private val audioFilesByKey = ConcurrentHashMap<String, File>()
     private val downloadingAudioKeys = Collections.synchronizedSet(HashSet<String>())
+    private val pendingAudioPrefetchCues = LinkedHashMap<String, HsAiSubtitleCue>()
     private val uploadedBatchKeys = Collections.synchronizedSet(HashSet<String>())
+    private val pendingHlsRelayBatches = ArrayList<HsAiRelayBatch>()
+    @Volatile
+    private var inFlightHlsRelayKey: String? = null
+    private var hlsRelayPumpJob: Job? = null
+    private val pollWakeupSignal = Channel<Unit>(Channel.CONFLATED)
     private var audioRelayStage1Uploaded = false
     private val uploadedAudioRelayWindows = Collections.synchronizedSet(HashSet<String>())
     private var submittedClientPlaylist = false
@@ -232,14 +240,26 @@ class HsAiNarrationController(
     fun getVoiceChoices(): List<HsAiVoiceOption> =
         hubConfig?.voices?.takeIf { it.isNotEmpty() } ?: HsAiDefaultVoices.builtinList
 
-    fun effectiveVoiceId(): String = HsAiDubPreferences.effectiveVoiceId(appContext, movieSettings)
+    private fun applyFetchedHubConfig(fetched: HsAiHubConfig?) {
+        if (fetched == null) return
+        hubConfig = fetched
+        HsAiDubPreferences.setDefaultVoiceId(appContext, fetched.defaultVoiceId)
+    }
+
+    fun effectiveVoiceId(): String {
+        val raw = HsAiDubPreferences.effectiveVoiceId(appContext, movieSettings)
+        val choices = hubConfig?.voices?.takeIf { it.isNotEmpty() } ?: return raw
+        if (choices.any { it.id == raw }) return raw
+        val hubDef = hubConfig?.defaultVoiceId.orEmpty()
+        return choices.firstOrNull { it.id == hubDef }?.id ?: choices.first().id
+    }
 
     fun currentMediaId(): String = currentMediaId
 
     fun prefetchConfigAsync() {
         scope.launch {
             val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
-            hubConfig = HsAiDubApiClient.getConfig(serverUrl) ?: hubConfig
+            applyFetchedHubConfig(HsAiDubApiClient.getConfig(serverUrl))
         }
     }
 
@@ -456,7 +476,7 @@ class HsAiNarrationController(
             try {
                 val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
                 if (hubConfig == null) {
-                    hubConfig = HsAiDubApiClient.getConfig(serverUrl)
+                    applyFetchedHubConfig(HsAiDubApiClient.getConfig(serverUrl))
                 }
                 if (!isActive || myGen != generation || !movieSettings.isActive) return@launch
 
@@ -808,7 +828,9 @@ class HsAiNarrationController(
                 } else {
                     maybeSchedulePrewarmPump()
                 }
-                delay(delayMs)
+                withTimeoutOrNull(delayMs) {
+                    pollWakeupSignal.receive()
+                }
             }
         }
     }
@@ -828,18 +850,131 @@ class HsAiNarrationController(
         }
     }
 
+    private fun sortAndPrunePendingHlsRelays(curPosSec: Double) {
+        synchronized(pendingHlsRelayBatches) {
+            pendingHlsRelayBatches.removeAll { b ->
+                !b.fastStart && b.endSec > 0.0 && b.endSec < curPosSec - 4.0
+            }
+            pendingHlsRelayBatches.sortWith(
+                compareByDescending<HsAiRelayBatch> { it.fastStart }
+                    .thenByDescending { it.endSec >= curPosSec - 0.5 }
+                    .thenBy { maxOf(0.0, it.startSec - curPosSec) },
+            )
+        }
+    }
+
+    private fun pumpHlsRelayQueueSingleFlight(
+        activeSession: HsAiSessionCreated,
+        targetGen: Int,
+        targetSeekEpoch: Int,
+    ) {
+        if (hlsRelayPumpJob?.isActive == true || inFlightHlsRelayKey != null) return
+        val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+        lateinit var pumpJob: Job
+        pumpJob = scope.launch {
+            try {
+                while (isActive && targetGen == generation && targetSeekEpoch == seekEpoch && movieSettings.isActive) {
+                    val curPos = currentCuePositionSec()
+                    val nextBatch = synchronized(pendingHlsRelayBatches) {
+                        sortAndPrunePendingHlsRelays(curPos)
+                        var picked: HsAiRelayBatch? = null
+                        while (pendingHlsRelayBatches.isNotEmpty()) {
+                            val candidate = pendingHlsRelayBatches.removeAt(0)
+                            if (candidate.batchKey.isBlank() ||
+                                uploadedBatchKeys.contains(candidate.batchKey) ||
+                                candidate.batchKey == inFlightHlsRelayKey
+                            ) {
+                                continue
+                            }
+                            picked = candidate
+                            break
+                        }
+                        picked
+                    } ?: break
+
+                    inFlightHlsRelayKey = nextBatch.batchKey
+                    try {
+                        val normalized = HsAiHlsRelayHelper.fetchAndNormalizeRelayBatchWithPts(
+                            batch = nextBatch,
+                            defaultHeaders = host.currentStreamHeaders(),
+                            webViewBytesFetcher = if (host.isWebViewMode()) host::webViewFetchBytes else null,
+                            onSegmentPts = { segIdx, pts0, dur ->
+                                hlsTimeMapper.recordSegmentPts(segIdx, pts0, dur)
+                            },
+                        )
+                        if (normalized == null || normalized.bytes.isEmpty()) {
+                            continue
+                        }
+                        if (!isActive || targetGen != generation || targetSeekEpoch != seekEpoch || !movieSettings.isActive) {
+                            break
+                        }
+                        val nextRelay = HsAiDubApiClient.uploadHlsBatch(
+                            serverUrl = serverUrl,
+                            sessionId = activeSession.sessionId,
+                            token = activeSession.token,
+                            batchKey = nextBatch.batchKey,
+                            buffer = normalized.bytes,
+                            segPtsHeader = normalized.segPtsHeader,
+                        )
+                        if (nextRelay != null && isActive && targetGen == generation && targetSeekEpoch == seekEpoch) {
+                            uploadedBatchKeys.add(nextBatch.batchKey)
+                            if (nextRelay.mode == "segments" && nextRelay.batches.isNotEmpty()) {
+                                enqueueHlsRelayBatches(nextRelay.batches, currentCuePositionSec())
+                            }
+                            val nowPos = currentCuePositionSec()
+                            if (cues.isEmpty() || nextBatch.fastStart || (readyUntilSec - nowPos) < HEALTHY_BUFFER_AHEAD_SEC) {
+                                pollWakeupSignal.trySend(Unit)
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } finally {
+                        if (inFlightHlsRelayKey == nextBatch.batchKey) {
+                            inFlightHlsRelayKey = null
+                        }
+                    }
+                }
+            } finally {
+                if (hlsRelayPumpJob === pumpJob) {
+                    hlsRelayPumpJob = null
+                }
+                activeHlsRelayJobs.remove(pumpJob)
+            }
+        }
+        hlsRelayPumpJob = pumpJob
+        activeHlsRelayJobs.add(pumpJob)
+    }
+
+    private fun enqueueHlsRelayBatches(batches: List<HsAiRelayBatch>, curPosSec: Double) {
+        synchronized(pendingHlsRelayBatches) {
+            val existingKeys = pendingHlsRelayBatches.mapTo(HashSet()) { it.batchKey }
+            for (batch in batches) {
+                val key = batch.batchKey
+                if (key.isBlank() ||
+                    uploadedBatchKeys.contains(key) ||
+                    key == inFlightHlsRelayKey ||
+                    !existingKeys.add(key)
+                ) {
+                    continue
+                }
+                pendingHlsRelayBatches.add(batch)
+            }
+            sortAndPrunePendingHlsRelays(curPosSec)
+        }
+    }
+
     private fun pumpHlsRelayAsync(
         activeSession: HsAiSessionCreated,
         instruction: HsAiHlsRelayInstruction,
         targetGen: Int,
         targetSeekEpoch: Int = seekEpoch,
     ) {
-        lateinit var relayJob: Job
-        relayJob = scope.launch {
-            if (targetGen != generation || targetSeekEpoch != seekEpoch || !movieSettings.isActive) return@launch
-            val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
-            if (instruction.mode == "playlist" && !submittedClientPlaylist && instruction.m3u8Url.isNotBlank()) {
-                submittedClientPlaylist = true
+        if (targetGen != generation || targetSeekEpoch != seekEpoch || !movieSettings.isActive) return
+        val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+        if (instruction.mode == "playlist" && !submittedClientPlaylist && instruction.m3u8Url.isNotBlank()) {
+            submittedClientPlaylist = true
+            lateinit var relayJob: Job
+            relayJob = scope.launch {
                 val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
                     m3u8Url = instruction.m3u8Url,
                     referer = instruction.referer.ifBlank { host.currentReferer() },
@@ -860,52 +995,16 @@ class HsAiNarrationController(
                         pumpHlsRelayAsync(activeSession, followUp, targetGen, targetSeekEpoch)
                     }
                 }
-                return@launch
             }
-
-            if (instruction.mode == "segments" && instruction.batches.isNotEmpty()) {
-                for (batch in instruction.batches) {
-                    if (!isActive || targetGen != generation || targetSeekEpoch != seekEpoch || !movieSettings.isActive) break
-                    if (!uploadedBatchKeys.add(batch.batchKey)) continue
-                    try {
-                        val normalized = HsAiHlsRelayHelper.fetchAndNormalizeRelayBatchWithPts(
-                            batch = batch,
-                            defaultHeaders = host.currentStreamHeaders(),
-                            webViewBytesFetcher = if (host.isWebViewMode()) host::webViewFetchBytes else null,
-                            onSegmentPts = { segIdx, pts0, dur ->
-                                hlsTimeMapper.recordSegmentPts(segIdx, pts0, dur)
-                            },
-                        )
-                        if (normalized == null || normalized.bytes.isEmpty()) {
-                            uploadedBatchKeys.remove(batch.batchKey)
-                            continue
-                        }
-                        if (!isActive || targetGen != generation || targetSeekEpoch != seekEpoch || !movieSettings.isActive) {
-                            uploadedBatchKeys.remove(batch.batchKey)
-                            break
-                        }
-                        val nextRelay = HsAiDubApiClient.uploadHlsBatch(
-                            serverUrl = serverUrl,
-                            sessionId = activeSession.sessionId,
-                            token = activeSession.token,
-                            batchKey = batch.batchKey,
-                            buffer = normalized.bytes,
-                            segPtsHeader = normalized.segPtsHeader,
-                        )
-                        if (nextRelay != null && isActive && targetGen == generation && targetSeekEpoch == seekEpoch) {
-                            pumpHlsRelayAsync(activeSession, nextRelay, targetGen, targetSeekEpoch)
-                        } else if (nextRelay == null) {
-                            uploadedBatchKeys.remove(batch.batchKey)
-                        }
-                    } catch (ce: CancellationException) {
-                        uploadedBatchKeys.remove(batch.batchKey)
-                        throw ce
-                    }
-                }
-            }
+            activeHlsRelayJobs.add(relayJob)
+            relayJob.invokeOnCompletion { activeHlsRelayJobs.remove(relayJob) }
+            return
         }
-        activeHlsRelayJobs.add(relayJob)
-        relayJob.invokeOnCompletion { activeHlsRelayJobs.remove(relayJob) }
+
+        if (instruction.mode == "segments" && instruction.batches.isNotEmpty()) {
+            enqueueHlsRelayBatches(instruction.batches, currentCuePositionSec())
+            pumpHlsRelayQueueSingleFlight(activeSession, targetGen, targetSeekEpoch)
+        }
     }
 
     private fun pumpAudioRelayAsync(
@@ -960,24 +1059,47 @@ class HsAiNarrationController(
         }
     }
 
-    private fun prefetchUpcomingAudio(incoming: List<HsAiSubtitleCue>, currentSec: Double, targetGen: Int) {
+    private fun pumpAudioPrefetchQueue(targetGen: Int, targetVoiceEpoch: Int) {
+        if (!movieSettings.dubEnabled || !isActive || targetGen != generation || targetVoiceEpoch != voiceEpoch) return
+        val maxConcurrent = if (BuildConfig.Q10_LITE) 2 else MAX_CONCURRENT_AUDIO_DOWNLOADS
         val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
-        val maxPrefetch = if (BuildConfig.Q10_LITE) 8 else 20
         val expectedVoice = effectiveVoiceId()
         val expectedEmotion = movieSettings.emotionMode.wireValue
-        val targetVoiceEpoch = voiceEpoch
-        val upcoming = incoming.filter {
-            it.endSec > currentSec - 0.5 &&
-                it.audioReady &&
-                !it.silentCue &&
-                !it.audioUrl.isNullOrBlank() &&
-                (it.voiceId.isBlank() || it.voiceId == expectedVoice)
-        }.take(maxPrefetch)
+        val anchorSec = currentCuePositionSec()
 
-        for (cue in upcoming) {
-            val key = audioCacheKey(cue)
-            if (audioFilesByKey.containsKey(key) || !downloadingAudioKeys.add(key)) continue
-            val url = cue.audioUrl ?: continue
+        while (downloadingAudioKeys.size < maxConcurrent) {
+            val nextEntry = synchronized(pendingAudioPrefetchCues) {
+                val it = pendingAudioPrefetchCues.entries.iterator()
+                var bestKey: String? = null
+                var bestCue: HsAiSubtitleCue? = null
+                while (it.hasNext()) {
+                    val e = it.next()
+                    if (e.value.endSec <= anchorSec - 0.5 ||
+                        audioFilesByKey.containsKey(e.key) ||
+                        downloadingAudioKeys.contains(e.key)
+                    ) {
+                        it.remove()
+                        continue
+                    }
+                    if (bestCue == null || e.value.startSec < bestCue.startSec) {
+                        bestKey = e.key
+                        bestCue = e.value
+                    }
+                }
+                if (bestKey != null && bestCue != null) {
+                    pendingAudioPrefetchCues.remove(bestKey)
+                    bestKey to bestCue
+                } else {
+                    null
+                }
+            } ?: break
+
+            val (key, cue) = nextEntry
+            if (!downloadingAudioKeys.add(key)) continue
+            val url = cue.audioUrl ?: run {
+                downloadingAudioKeys.remove(key)
+                continue
+            }
             lateinit var job: Job
             job = scope.launch {
                 try {
@@ -1003,11 +1125,40 @@ class HsAiNarrationController(
                     }
                 } finally {
                     downloadingAudioKeys.remove(key)
+                    if (isActive && targetGen == generation && targetVoiceEpoch == voiceEpoch) {
+                        pumpAudioPrefetchQueue(targetGen, targetVoiceEpoch)
+                    }
                 }
             }
             prefetchJobs.add(job)
             job.invokeOnCompletion { prefetchJobs.remove(job) }
         }
+    }
+
+    private fun prefetchUpcomingAudio(incoming: List<HsAiSubtitleCue>, currentSec: Double, targetGen: Int) {
+        val expectedVoice = effectiveVoiceId()
+        val targetVoiceEpoch = voiceEpoch
+        val upcoming = incoming
+            .filter {
+                it.endSec > currentSec - 0.5 &&
+                    it.startSec <= currentSec + MAX_PREFETCH_WINDOW_SEC &&
+                    it.audioReady &&
+                    !it.silentCue &&
+                    !it.audioUrl.isNullOrBlank() &&
+                    (it.voiceId.isBlank() || it.voiceId == expectedVoice)
+            }
+            .sortedBy { it.startSec }
+            .take(MAX_PREFETCH_CUES)
+
+        synchronized(pendingAudioPrefetchCues) {
+            pendingAudioPrefetchCues.entries.removeAll { it.value.endSec <= currentSec - 0.5 }
+            for (cue in upcoming) {
+                val key = audioCacheKey(cue)
+                if (audioFilesByKey.containsKey(key) || downloadingAudioKeys.contains(key)) continue
+                pendingAudioPrefetchCues[key] = cue
+            }
+        }
+        pumpAudioPrefetchQueue(targetGen, targetVoiceEpoch)
     }
 
     private fun mergeIncomingCues(incoming: List<HsAiSubtitleCue>) {
@@ -1101,6 +1252,8 @@ class HsAiNarrationController(
                 subVisible = settings.subVisible,
                 isConnecting = isConnectingSession,
                 isAwaitingSeek = false,
+                isCurrentlyHolding = true,
+                playedCueKeys = playedCueKeys,
             )
             if (!isComplete && !hasUpcomingCached && readyUntilSec < effectiveSec + 4.5) {
                 isAwaitingSeekTranslation = true
@@ -1132,6 +1285,8 @@ class HsAiNarrationController(
             subVisible = settings.subVisible,
             isConnecting = isConnectingSession,
             isAwaitingSeek = isAwaitingSeekTranslation,
+            isCurrentlyHolding = isPausedByBuffer || wantsAutoResumeWhenReady,
+            playedCueKeys = playedCueKeys,
         )
 
         if (host.isSettingsDialogOpen()) {
@@ -1320,6 +1475,8 @@ class HsAiNarrationController(
             subVisible = settings.subVisible,
             isConnecting = isConnectingSession,
             isAwaitingSeek = isAwaitingSeekTranslation,
+            isCurrentlyHolding = isPausedByBuffer || wantsAutoResumeWhenReady,
+            playedCueKeys = playedCueKeys,
         )
     }
 
@@ -1413,11 +1570,15 @@ class HsAiNarrationController(
     }
 
     private fun cancelPrefetchJobs() {
+        synchronized(pendingAudioPrefetchCues) { pendingAudioPrefetchCues.clear() }
         val jobs = synchronized(prefetchJobs) { prefetchJobs.toList().also { prefetchJobs.clear() } }
         jobs.forEach { it.cancel() }
     }
 
     private fun cancelHlsRelayJobs() {
+        synchronized(pendingHlsRelayBatches) { pendingHlsRelayBatches.clear() }
+        inFlightHlsRelayKey = null
+        hlsRelayPumpJob = null
         val jobs = synchronized(activeHlsRelayJobs) { activeHlsRelayJobs.toList().also { activeHlsRelayJobs.clear() } }
         jobs.forEach { it.cancel() }
     }
@@ -2182,6 +2343,16 @@ class HsAiNarrationController(
         private const val SEEK_DEBOUNCE_MS = 220L
         private const val SEEK_LOW_BUFFER_SEC = 15.0
         private const val HEALTHY_BUFFER_AHEAD_SEC = 25.0
+        internal const val HOLD_ENTER_IMMINENT_SEC = 1.8
+        internal const val HOLD_RESUME_WINDOW_SEC = 6.5
+        internal const val HOLD_RESUME_FIRST_CUE_SEC = 8.0
+        internal const val HOLD_RESUME_MIN_CUES = 2
+        internal const val HOLD_RESUME_COVERAGE_SEC = 4.5
+        internal const val HOLD_ENTER_COVERAGE_SEC = 1.8
+        internal const val MAX_PREFETCH_WINDOW_SEC = 90.0
+        internal const val MAX_PREFETCH_CUES = 20
+        internal const val MAX_CONCURRENT_AUDIO_DOWNLOADS = 4
+        internal const val MAX_CONCURRENT_HLS_RELAY_UPLOADS = 1
         internal const val PREWARM_MIN_FOREGROUND_AHEAD_SEC = 75.0
         internal const val PREWARM_STAGE1_LIMIT_SEC = 185.0
         internal const val PREWARM_PROMOTION_HEAD_SEC = 60.0
@@ -2487,27 +2658,62 @@ class HsAiNarrationController(
             subVisible: Boolean = false,
             isConnecting: Boolean = false,
             isAwaitingSeek: Boolean = false,
+            isCurrentlyHolding: Boolean = true,
+            playedCueKeys: Set<String> = emptySet(),
         ): Boolean {
             if ((!dubEnabled && !subVisible) || (!hasSession && !isConnecting) || isComplete) return false
             if (isConnecting || !hasSession || isAwaitingSeek) return true
             if (!dubEnabled) {
-                val hasUpcomingSub = cues.any { it.endSec > effectiveSec + 0.05 && it.startSec <= effectiveSec + 8.0 }
+                if (isCurrentlyHolding) {
+                    val hasUpcomingSub = cues.any { it.endSec > effectiveSec + 0.05 && it.startSec <= effectiveSec + HOLD_RESUME_FIRST_CUE_SEC }
+                    return !hasUpcomingSub &&
+                        (isServerPreparing || readyUntilSec < effectiveSec + 1.0) &&
+                        readyUntilSec < effectiveSec + HOLD_RESUME_COVERAGE_SEC
+                }
+                val hasUpcomingSub = cues.any { it.endSec > effectiveSec + 0.05 && it.startSec <= effectiveSec + 4.0 }
                 return !hasUpcomingSub &&
-                    (isServerPreparing || readyUntilSec < effectiveSec + 1.0) &&
-                    readyUntilSec < effectiveSec + 4.5
+                    (isServerPreparing || readyUntilSec < effectiveSec + 0.8) &&
+                    readyUntilSec < effectiveSec + HOLD_ENTER_COVERAGE_SEC
             }
 
-            val nextCue = cues.firstOrNull {
+            val isPlayable = { c: HsAiSubtitleCue -> c.audioReady && !c.audioUrl.isNullOrBlank() && hasCachedAudio(c) }
+            if (isCurrentlyHolding) {
+                val upcoming = cues
+                    .filter {
+                        it.endSec > effectiveSec + 0.05 &&
+                            it.startSec <= effectiveSec + HOLD_RESUME_FIRST_CUE_SEC &&
+                            !it.silentCue &&
+                            !playedCueKeys.contains(companionCueIdentityKey(it))
+                    }
+                    .sortedBy { it.startSec }
+                if (upcoming.isNotEmpty()) {
+                    if (!isPlayable(upcoming[0])) return true
+                    val runway = upcoming.filter { it.startSec <= effectiveSec + HOLD_RESUME_WINDOW_SEC }.take(HOLD_RESUME_MIN_CUES)
+                    return runway.any { !isPlayable(it) }
+                }
+                return (isServerPreparing || readyUntilSec < effectiveSec + 1.0) &&
+                    readyUntilSec < effectiveSec + HOLD_RESUME_COVERAGE_SEC
+            }
+
+            val imminentMissing = cues.any {
                 it.endSec > effectiveSec + 0.05 &&
-                    it.startSec <= effectiveSec + 8.0 &&
+                    it.startSec <= effectiveSec + HOLD_ENTER_IMMINENT_SEC &&
+                    !it.silentCue &&
+                    !playedCueKeys.contains(companionCueIdentityKey(it)) &&
+                    !isPlayable(it)
+            }
+            if (imminentMissing) return true
+
+            val hasAnyUpcomingCue = cues.any {
+                it.endSec > effectiveSec + 0.05 &&
+                    it.startSec <= effectiveSec + HOLD_RESUME_FIRST_CUE_SEC &&
                     !it.silentCue
             }
-            if (nextCue != null) {
-                return !hasCachedAudio(nextCue)
+            if (!hasAnyUpcomingCue) {
+                return (isServerPreparing || readyUntilSec < effectiveSec + 0.8) &&
+                    readyUntilSec < effectiveSec + HOLD_ENTER_COVERAGE_SEC
             }
-
-            return (isServerPreparing || readyUntilSec < effectiveSec + 1.0) &&
-                readyUntilSec < effectiveSec + 4.5
+            return false
         }
 
         internal fun mergeIncomingCuesInto(

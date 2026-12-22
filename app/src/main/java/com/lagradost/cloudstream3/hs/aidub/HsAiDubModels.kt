@@ -65,7 +65,10 @@ data class HsAiVoiceOption(
     fun providerBadge(): String = when (provider.lowercase()) {
         "edge_tts" -> "Edge"
         "piper_onnx" -> "Piper"
-        "vieneu_onnx" -> "VieNeu"
+        "zerotts_onnx" -> "ZeroTTS"
+        "donglao_onnx" -> "DongLao"
+        "vieneu_turbo_d3" -> "VieNeu d3"
+        "vieneu_onnx", "vieneu_turbo_int8" -> "VieNeu"
         "local_gpu_f5" -> "Clone"
         else -> ""
     }

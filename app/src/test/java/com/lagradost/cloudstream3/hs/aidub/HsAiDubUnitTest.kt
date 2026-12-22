@@ -1008,6 +1008,85 @@ class HsAiDubUnitTest {
         )
     }
 
+    @Test
+    fun narrationController_bufferHoldHysteresisPreventsMidPlaybackStutter() {
+        val cue1 = HsAiSubtitleCue(
+            index = 1,
+            startSec = 100.4,
+            endSec = 102.0,
+            textVi = "Câu một",
+            audioReady = true,
+            audioUrl = "/api/audio/c1.mp3",
+            cueId = "h1",
+        )
+        val cue2 = HsAiSubtitleCue(
+            index = 2,
+            startSec = 106.0,
+            endSec = 108.0,
+            textVi = "Câu hai ở xa",
+            audioReady = true,
+            audioUrl = "/api/audio/c2.mp3",
+            cueId = "h2",
+        )
+        // 1. Actively playing at t=100.0s: cue2 at +6.0s uncached must NOT trigger pause while cue1 is cached
+        assertFalse(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 105.0,
+                effectiveSec = 100.0,
+                cues = listOf(cue1, cue2),
+                hasCachedAudio = { it.cueId == "h1" },
+                isCurrentlyHolding = false,
+            ),
+        )
+        // 2. Actively playing at t=100.0s: imminent uncached cue at +1.4s MUST trigger pause
+        val imminentCue = cue1.copy(startSec = 101.4, endSec = 103.0, cueId = "h_imm")
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 105.0,
+                effectiveSec = 100.0,
+                cues = listOf(imminentCue),
+                hasCachedAudio = { false },
+                isCurrentlyHolding = false,
+            ),
+        )
+        // 3. Currently holding at t=100.0s: require up to 2 upcoming cues within 6.5s to be cached before resuming
+        val runwayCue2 = cue2.copy(startSec = 103.8, endSec = 105.6, cueId = "h_r2")
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 110.0,
+                effectiveSec = 100.0,
+                cues = listOf(imminentCue, runwayCue2),
+                hasCachedAudio = { it.cueId == "h_imm" },
+                isCurrentlyHolding = true,
+            ),
+        )
+        assertFalse(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 110.0,
+                effectiveSec = 100.0,
+                cues = listOf(imminentCue, runwayCue2),
+                hasCachedAudio = { true },
+                isCurrentlyHolding = true,
+            ),
+        )
+    }
+
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

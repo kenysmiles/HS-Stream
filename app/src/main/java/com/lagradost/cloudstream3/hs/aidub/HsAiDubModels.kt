@@ -218,7 +218,25 @@ data class HsAiSegmentsResponse(
     val revEpoch: String = "",
     val windowEnd: Double = 0.0,
     val delta: Boolean = false,
-)
+    val sessionExpired: Boolean = false,
+) {
+    companion object {
+        fun expired(): HsAiSegmentsResponse = HsAiSegmentsResponse(
+            bvid = "",
+            cid = "",
+            preparing = false,
+            complete = false,
+            asrComplete = false,
+            durationSec = 0.0,
+            subtitleUntil = 0.0,
+            audioUntil = 0.0,
+            readyUntil = 0.0,
+            recommendedTargetSeconds = 120.0,
+            retryAfterMs = 1000L,
+            sessionExpired = true,
+        )
+    }
+}
 
 object HsAiDefaultVoices {
     val builtinList = listOf(

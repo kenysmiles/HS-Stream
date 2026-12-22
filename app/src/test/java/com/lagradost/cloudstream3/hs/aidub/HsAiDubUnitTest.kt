@@ -1097,6 +1097,14 @@ class HsAiDubUnitTest {
         )
     }
 
+    @Test
+    fun segmentsResponse_expiredFlagMarksDeadServerSessionForRecovery() {
+        val expired = HsAiSegmentsResponse.expired()
+        assertTrue(expired.sessionExpired)
+        assertFalse(expired.preparing)
+        assertFalse(expired.complete)
+    }
+
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

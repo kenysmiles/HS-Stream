@@ -155,7 +155,15 @@ object HsAiDubApiClient {
                 append("&revEpoch=").append(revEpoch.urlEncode())
             }
         }
-        val text = executeText("GET", url, sessionToken = token) ?: return@withContext null
+        val (statusCode, text) = executeTextWithStatus("GET", url, sessionToken = token) ?: return@withContext null
+        if (statusCode == 404) {
+            val errCode = runCatching { JSONObject(text.orEmpty()).optString("code") }.getOrDefault("")
+            if (!errCode.equals("NO_SOURCE", ignoreCase = true)) {
+                return@withContext HsAiSegmentsResponse.expired()
+            }
+            return@withContext null
+        }
+        if (statusCode !in 200..299 || text.isNullOrBlank()) return@withContext null
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
         val rawSubs = json.optJSONArray("subtitles") ?: JSONArray()
         val subs = ArrayList<HsAiSubtitleCue>(rawSubs.length())
@@ -447,12 +455,12 @@ object HsAiDubApiClient {
         }
     }
 
-    private suspend fun executeText(
+    private suspend fun executeTextWithStatus(
         method: String,
         url: String,
         sessionToken: String = "",
         bodyJson: String? = null,
-    ): String? {
+    ): Pair<Int, String?>? {
         val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
         if (sessionToken.isNotBlank()) {
             builder.header("X-Session-Token", sessionToken)
@@ -464,13 +472,23 @@ object HsAiDubApiClient {
         }
         return try {
             executeCancellableCall(apiClient.newCall(builder.build())) { resp ->
-                if (!resp.isSuccessful) null else resp.body.string()
+                resp.code to runCatching { resp.body.string() }.getOrNull()
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private suspend fun executeText(
+        method: String,
+        url: String,
+        sessionToken: String = "",
+        bodyJson: String? = null,
+    ): String? {
+        val (code, body) = executeTextWithStatus(method, url, sessionToken, bodyJson) ?: return null
+        return if (code in 200..299) body else null
     }
 
     private suspend fun executeBinaryPost(

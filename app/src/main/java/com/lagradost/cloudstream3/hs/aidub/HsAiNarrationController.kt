@@ -3,6 +3,7 @@ package com.lagradost.cloudstream3.hs.aidub
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.LoadResponse
@@ -198,6 +199,8 @@ class HsAiNarrationController(
     private var lastMappedPositionSec = 0.0
     private var lastRenderedSubtitle = ""
     private var pollFailureCount = 0
+    private var lastSessionAutoRecoverMs: Long = 0L
+    private var sessionAutoRecoverStreak: Int = 0
 
     private enum class PrewarmLifecycleState {
         IDLE,
@@ -439,11 +442,20 @@ class HsAiNarrationController(
         }
     }
 
-    fun startOrRestartSession(forceRefresh: Boolean = false) {
+    fun startOrRestartSession(
+        forceRefresh: Boolean = false,
+        preserveBufferedMedia: Boolean = false,
+        cancelPreviousOnServer: Boolean = true,
+    ) {
         if (!movieSettings.isActive) return
-        destroyPrewarmSession(cancelOnServer = true)
+        if (!preserveBufferedMedia) {
+            destroyPrewarmSession(cancelOnServer = true)
+            sessionAutoRecoverStreak = 0
+        }
         val myGen = ++generation
-        voiceEpoch += 1
+        if (!preserveBufferedMedia) {
+            voiceEpoch += 1
+        }
         seekEpoch += 1
         sessionSyncRev = 0L
         sessionSyncEpoch = ""
@@ -451,10 +463,12 @@ class HsAiNarrationController(
         pendingOcrRescan = false
         waitingForWebViewStream = false
         isConnectingSession = false
-        isAwaitingSeekTranslation = false
-        wantsAutoResumeWhenReady = false
-        wasPauseDispatchedForHold = false
-        coveredRanges.clear()
+        if (!preserveBufferedMedia) {
+            isAwaitingSeekTranslation = false
+            wantsAutoResumeWhenReady = false
+            wasPauseDispatchedForHold = false
+            coveredRanges.clear()
+        }
         sessionStartedStreamUrl = ""
         sessionAttemptedStreamUrl = ""
         sessionResolvedStreamUrl = ""
@@ -464,40 +478,66 @@ class HsAiNarrationController(
         pollJob?.cancel()
         debouncePollJob?.cancel()
         heartbeatJob?.cancel()
-        cancelPrefetchJobs()
+        if (!preserveBufferedMedia) {
+            cancelPrefetchJobs()
+        }
         cancelHlsRelayJobs()
-        dubAudioPlayer.stop(clearActiveCue = true)
-        cues.clear()
-        playedCueKeys.clear()
-        audioFilesByKey.clear()
-        downloadingAudioKeys.clear()
+        if (!preserveBufferedMedia) {
+            dubAudioPlayer.stop(clearActiveCue = true)
+            cues.clear()
+            playedCueKeys.clear()
+            audioFilesByKey.clear()
+            downloadingAudioKeys.clear()
+            readyUntilSec = 0.0
+            coveredRanges.clear()
+        }
         uploadedBatchKeys.clear()
         uploadedAudioRelayWindows.clear()
         audioRelayStage1Uploaded = false
         submittedClientPlaylist = false
-        readyUntilSec = 0.0
-        coveredRanges.clear()
         isServerPreparing = true
         isComplete = false
         isConnectingSession = true
-        isAwaitingSeekTranslation = false
-        wantsAutoResumeWhenReady = true
-        isPausedByBuffer = true
-        if (!host.isSettingsDialogOpen()) {
-            wasPauseDispatchedForHold = true
-            host.setPausedForBuffering(true)
+        val effPosAtStart = currentCuePositionSec()
+        val shouldHoldHost = !preserveBufferedMedia || shouldHoldPlaybackForBuffer(
+            dubEnabled = movieSettings.dubEnabled,
+            hasSession = true,
+            isComplete = false,
+            isServerPreparing = true,
+            readyUntilSec = getCoveredUntil(effPosAtStart),
+            effectiveSec = effPosAtStart,
+            cues = cues,
+            hasCachedAudio = { audioFilesByKey.containsKey(audioCacheKey(it)) },
+            subVisible = movieSettings.subVisible,
+            isConnecting = true,
+            isAwaitingSeek = isAwaitingSeekTranslation,
+            isCurrentlyHolding = isPausedByBuffer || wantsAutoResumeWhenReady,
+            playedCueKeys = playedCueKeys,
+        )
+        if (!preserveBufferedMedia) {
+            isAwaitingSeekTranslation = false
         }
-        lastCueSpokenKey = null
-        resetSpokenHistory()
-        lastRenderedSubtitle = ""
-        lastPositionSec = 0.0
-        lastMappedPositionSec = 0.0
+        if (shouldHoldHost) {
+            wantsAutoResumeWhenReady = true
+            isPausedByBuffer = true
+            if (!host.isSettingsDialogOpen()) {
+                wasPauseDispatchedForHold = true
+                host.setPausedForBuffering(true)
+            }
+        }
+        if (!preserveBufferedMedia) {
+            lastCueSpokenKey = null
+            resetSpokenHistory()
+            lastRenderedSubtitle = ""
+            lastPositionSec = 0.0
+            lastMappedPositionSec = 0.0
+        }
         pollFailureCount = 0
         // Keep recorded ExoPlayer chunk/PTS state across session restarts for the same media, only clear old playlist if stream changed.
 
         applyConfiguredOriginalVolume()
 
-        if (previousSession != null) {
+        if (cancelPreviousOnServer && previousSession != null) {
             val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
             scope.launch(Dispatchers.IO) {
                 HsAiDubApiClient.cancelSession(serverUrl, previousSession.sessionId, previousSession.token)
@@ -505,7 +545,13 @@ class HsAiNarrationController(
         }
 
         startTickLoop()
-        overlayView?.showStatus("Đang kết nối Suri AI (${HsAiDubPreferences.DEFAULT_SERVER_URL.substringAfter("://").substringBefore('.')})...")
+        overlayView?.showStatus(
+            if (preserveBufferedMedia) {
+                "Đang tự động khôi phục phiên dịch AI..."
+            } else {
+                "Đang kết nối Suri AI (${HsAiDubPreferences.DEFAULT_SERVER_URL.substringAfter("://").substringBefore('.')})..."
+            },
+        )
 
         sessionJob = scope.launch {
             try {
@@ -787,6 +833,27 @@ class HsAiNarrationController(
                     continue
                 }
 
+                if (resp?.sessionExpired == true) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (!isConnectingSession && sessionAutoRecoverStreak < 6 && nowMs - lastSessionAutoRecoverMs >= 4_000L) {
+                        lastSessionAutoRecoverMs = nowMs
+                        sessionAutoRecoverStreak += 1
+                        mainHandler.post {
+                            if (isActive && targetGen == generation && movieSettings.isActive) {
+                                overlayView?.showStatus("Đang tự động khôi phục phiên dịch AI...", 2500L)
+                                startOrRestartSession(
+                                    forceRefresh = false,
+                                    preserveBufferedMedia = true,
+                                    cancelPreviousOnServer = false,
+                                )
+                            }
+                        }
+                        break
+                    }
+                    delay(2000L)
+                    continue
+                }
+
                 if (resp == null) {
                     pollFailureCount += 1
                     if (pollFailureCount >= 3) {
@@ -797,6 +864,7 @@ class HsAiNarrationController(
                     continue
                 }
                 pollFailureCount = 0
+                sessionAutoRecoverStreak = 0
 
                 if (resp.preparationError.isNotBlank() && cues.isEmpty()) {
                     overlayView?.showStatus(resp.preparationError, 5000L)
@@ -1131,7 +1199,7 @@ class HsAiNarrationController(
     }
 
     private fun pumpAudioPrefetchQueue(targetGen: Int, targetVoiceEpoch: Int) {
-        if (!movieSettings.dubEnabled || !isActive || targetGen != generation || targetVoiceEpoch != voiceEpoch) return
+        if (!movieSettings.dubEnabled || !movieSettings.isActive || targetGen != generation || targetVoiceEpoch != voiceEpoch) return
         val maxConcurrent = if (BuildConfig.Q10_LITE) 2 else MAX_CONCURRENT_AUDIO_DOWNLOADS
         val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
         val expectedVoice = effectiveVoiceId()
@@ -1980,6 +2048,15 @@ class HsAiNarrationController(
             if (!currentCoroutineContext().isActive || targetGen != generation || myPreGen != prewarmGeneration || !movieSettings.isActive) return
             if (resp == null) {
                 delay(PREWARM_DEFERRED_DELAY_MS)
+                continue
+            }
+            if (resp.sessionExpired) {
+                prewarmSession = null
+                prewarmSubmittedPlaylist = false
+                prewarmUploadedBatchKeys.clear()
+                prewarmUploadedAudioRelayWindows.clear()
+                prewarmAudioRelayStage1Uploaded = false
+                delay(1200L)
                 continue
             }
             if (resp.preparationError.isNotBlank() && prewarmCues.isEmpty()) {

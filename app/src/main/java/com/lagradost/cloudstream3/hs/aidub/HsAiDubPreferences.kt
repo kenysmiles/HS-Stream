@@ -76,6 +76,7 @@ object HsAiDubPreferences {
             .put("voiceId", settings.voiceId.takeUnless { it.equals("auto_multi", ignoreCase = true) }.orEmpty())
             .put("emotionMode", settings.emotionMode.wireValue)
             .put("sourceMode", settings.sourceMode.wireValue)
+            .put("ocrRegionMode", settings.ocrRegionMode.wireValue)
             .put("selectedTrackUrl", settings.selectedTrackUrl)
             .put("customFileUri", settings.customFileUri)
             .put("customFileName", settings.customFileName)
@@ -102,6 +103,7 @@ object HsAiDubPreferences {
             voiceId = safeVoice,
             emotionMode = HsAiEmotionMode.fromWire(json.optString("emotionMode", "off")),
             sourceMode = HsAiSourceMode.fromWire(json.optString("sourceMode", "auto")),
+            ocrRegionMode = HsAiOcrRegionMode.fromWire(json.optString("ocrRegionMode", "auto")),
             selectedTrackUrl = json.optString("selectedTrackUrl", ""),
             customFileUri = json.optString("customFileUri", ""),
             customFileName = json.optString("customFileName", ""),

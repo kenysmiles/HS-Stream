@@ -15,6 +15,19 @@ enum class HsAiSourceMode(val wireValue: String, val label: String) {
     }
 }
 
+enum class HsAiOcrRegionMode(val wireValue: String, val label: String, val regionJson: String?) {
+    AUTO("auto", "Tự động (Mặc định)", null),
+    BOTTOM("bottom", "Sát đáy màn hình (Tránh chữ trên)", """{"x":0.05,"y":0.78,"w":0.90,"h":0.20}"""),
+    HIGH("high", "Nâng cao (Tránh logo góc dưới)", """{"x":0.05,"y":0.66,"w":0.90,"h":0.24}""");
+
+    companion object {
+        fun fromWire(value: String?): HsAiOcrRegionMode {
+            val clean = value?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.wireValue == clean } ?: AUTO
+        }
+    }
+}
+
 enum class HsAiEmotionMode(val wireValue: String, val label: String) {
     OFF("off", "Tắt (Mặc định - Đều giọng)"),
     MILD("mild", "Nhẹ (Thuyết minh mượt)"),
@@ -61,6 +74,8 @@ data class HsAiVoiceOption(
     val gender: String = "",
     val isBuiltin: Boolean = false,
     val provider: String = "",
+    val isStarred: Boolean = false,
+    val isDefault: Boolean = false,
 ) {
     fun providerBadge(): String = when (provider.lowercase()) {
         "edge_tts" -> "Edge"
@@ -75,7 +90,10 @@ data class HsAiVoiceOption(
 
     fun formattedTitle(): String {
         val badge = providerBadge()
-        return if (badge.isNotBlank()) "$label ($badge)" else label
+        val base = if (badge.isNotBlank()) "$label ($badge)" else label
+        val starPrefix = if (isStarred) "★ " else ""
+        val defSuffix = if (isDefault) " • Mặc định" else ""
+        return "$starPrefix$base$defSuffix"
     }
 }
 
@@ -96,6 +114,7 @@ data class HsAiMovieSettings(
     val voiceId: String = "",
     val emotionMode: HsAiEmotionMode = HsAiEmotionMode.OFF,
     val sourceMode: HsAiSourceMode = HsAiSourceMode.AUTO,
+    val ocrRegionMode: HsAiOcrRegionMode = HsAiOcrRegionMode.AUTO,
     val selectedTrackUrl: String = "",
     val customFileUri: String = "",
     val customFileName: String = "",
@@ -124,6 +143,8 @@ data class HsAiSubtitleCue(
     val audioDurationSec: Double = 0.0,
     val recommendedRate: Float = 1.0f,
     val hardsubOcr: Boolean = false,
+    val inlineAudioBase64: String? = null,
+    val inlineAudioMime: String? = null,
 )
 
 data class HsAiRelayBatch(
@@ -193,6 +214,10 @@ data class HsAiSegmentsResponse(
     val subtitles: List<HsAiSubtitleCue> = emptyList(),
     val deferred: Boolean = false,
     val stage1Ready: Boolean = false,
+    val rev: Long = 0L,
+    val revEpoch: String = "",
+    val windowEnd: Double = 0.0,
+    val delta: Boolean = false,
 )
 
 object HsAiDefaultVoices {

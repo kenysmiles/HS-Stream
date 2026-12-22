@@ -232,6 +232,7 @@ class HsAiDubUnitTest {
             voiceId = "piper_ngocngan",
             emotionMode = HsAiEmotionMode.FULL,
             sourceMode = HsAiSourceMode.OCR,
+            ocrRegionMode = HsAiOcrRegionMode.BOTTOM,
             selectedTrackUrl = "https://sub.example.com/vi.vtt",
             customFileUri = "content://subs/123",
             customFileName = "custom.srt",
@@ -249,6 +250,7 @@ class HsAiDubUnitTest {
         assertFalse(migratedLegacy.duckingEnabled)
         assertEquals(40, migratedLegacy.originalVolumePercent)
         assertEquals(HsAiEmotionMode.OFF, migratedLegacy.emotionMode)
+        assertEquals(HsAiOcrRegionMode.AUTO, migratedLegacy.ocrRegionMode)
 
         assertEquals(
             HsAiDubPreferences.DEFAULT_SERVER_URL,
@@ -270,6 +272,14 @@ class HsAiDubUnitTest {
         })
         val firstVoice = HsAiDefaultVoices.builtinList.firstOrNull()
         assertTrue(firstVoice != null && firstVoice.id == "vieneu_thucdoan" && firstVoice.providerBadge() == "VieNeu")
+        val starredDefault = HsAiVoiceOption(
+            id = "vieneu_cv08",
+            label = "CV08",
+            provider = "vieneu_onnx",
+            isStarred = true,
+            isDefault = true,
+        )
+        assertEquals("★ CV08 (VieNeu) • Mặc định", starredDefault.formattedTitle())
         assertTrue(HsAiDefaultVoices.builtinList.none { it.id.startsWith("gemini_") || it.id.startsWith("gcloud_") })
     }
 

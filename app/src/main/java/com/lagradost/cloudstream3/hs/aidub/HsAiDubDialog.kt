@@ -222,6 +222,17 @@ object HsAiDubDialog {
             }
         }
 
+        val ocrRegionRow = actionRow("Vùng quét chữ Vietsub", working.ocrRegionMode.label) { row ->
+            val modes = HsAiOcrRegionMode.entries
+            val modeLabels = modes.map { it.label }
+            val curIdx = modes.indexOf(working.ocrRegionMode).coerceAtLeast(0)
+            act?.showDialog(modeLabels, curIdx, "Vùng quét chữ Vietsub trên màn hình", true, {}) { idx ->
+                val picked = modes[idx]
+                working = working.copy(ocrRegionMode = picked)
+                row.text = "Vùng quét chữ Vietsub: ${picked.label}"
+            }
+        }
+
         val pickFileBtn = actionRow(
             "Nạp file phụ đề từ máy (.srt / .vtt / .ass)",
             working.customFileName.ifBlank { "Bấm để chọn file" },
@@ -277,6 +288,7 @@ object HsAiDubDialog {
         content.addView(voiceRow)
         content.addView(emotionRow)
         content.addView(sourceRow)
+        content.addView(ocrRegionRow)
         content.addView(pickFileBtn)
         content.addView(delayRow)
         content.addView(serverRow)

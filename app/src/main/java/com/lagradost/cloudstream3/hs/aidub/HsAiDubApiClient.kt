@@ -74,6 +74,8 @@ object HsAiDubApiClient {
                         gender = item.optString("gender"),
                         isBuiltin = item.optBoolean("isBuiltin", false),
                         provider = item.optString("provider"),
+                        isStarred = item.optBoolean("isStarred", false),
+                        isDefault = item.optBoolean("isDefault", false),
                     )
                 )
             }
@@ -121,6 +123,11 @@ object HsAiDubApiClient {
         targetSeconds: Double,
         includeAudio: Boolean,
         priority: Int,
+        ocrRegionJson: String? = null,
+        rescanOcr: Boolean = false,
+        sinceRev: Long = 0L,
+        knownUntil: Double = 0.0,
+        revEpoch: String = "",
     ): HsAiSegmentsResponse? = withContext(Dispatchers.IO) {
         val safeVoice = HsAiDefaultVoices.sanitizeVoiceId(voiceId)
         val safeEmotionMode = HsAiEmotionMode.fromWire(emotionMode).wireValue
@@ -136,6 +143,17 @@ object HsAiDubApiClient {
             append("&includeAudio=").append(includeAudio)
             append("&priority=").append(priority)
             append("&progressive=true")
+            if (!ocrRegionJson.isNullOrBlank()) {
+                append("&ocrRegion=").append(ocrRegionJson.urlEncode())
+            }
+            if (rescanOcr) {
+                append("&rescanOcr=1")
+            }
+            if (sinceRev > 0L && knownUntil > 0.0 && revEpoch.isNotBlank()) {
+                append("&sinceRev=").append(sinceRev)
+                append("&knownUntil=").append(knownUntil)
+                append("&revEpoch=").append(revEpoch.urlEncode())
+            }
         }
         val text = executeText("GET", url, sessionToken = token) ?: return@withContext null
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
@@ -165,6 +183,8 @@ object HsAiDubApiClient {
                 audioDurationSec = safeDur,
                 recommendedRate = safeRate,
                 hardsubOcr = obj.optBoolean("hardsubOcr", false),
+                inlineAudioBase64 = obj.optString("inlineAudioBase64").takeIf { it.isNotBlank() && it != "null" },
+                inlineAudioMime = obj.optString("inlineAudioMime").takeIf { it.isNotBlank() && it != "null" },
             )
         }
         val rawAnchors = json.optJSONArray("hlsSyncAnchors")
@@ -214,6 +234,10 @@ object HsAiDubApiClient {
             subtitles = subs,
             deferred = json.optBoolean("deferred", false),
             stage1Ready = json.optBoolean("stage1Ready", false),
+            rev = json.optLong("rev", 0L),
+            revEpoch = json.optString("revEpoch", ""),
+            windowEnd = json.optDouble("windowEnd", 0.0),
+            delta = json.optBoolean("delta", false),
         )
     }
 
@@ -314,6 +338,47 @@ object HsAiDubApiClient {
                 bodyJson = "{}",
             )
         }
+    }
+
+    suspend fun saveInlineAudioToCache(
+        context: Context,
+        serverUrl: String,
+        rawAudioUrl: String,
+        base64Audio: String,
+    ): File? = withContext(Dispatchers.IO) {
+        if (rawAudioUrl.isBlank() || base64Audio.isBlank()) return@withContext null
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val resolvedUrl = when {
+            rawAudioUrl.startsWith("http://", true) || rawAudioUrl.startsWith("https://", true) -> rawAudioUrl
+            rawAudioUrl.startsWith("/") -> "$base$rawAudioUrl"
+            else -> "$base/$rawAudioUrl"
+        }
+        val cacheDir = HsAiDubPreferences.audioCacheDir(context)
+        val ext = resolvedUrl.substringBefore('?').substringAfterLast('.', "mp3")
+            .lowercase()
+            .takeIf { it in setOf("mp3", "opus", "wav", "ogg", "m4a", "webm") } ?: "mp3"
+        val outFile = File(cacheDir, "${sha256Hex(resolvedUrl)}.$ext")
+        if (outFile.isFile && outFile.length() > 128L) {
+            outFile.setLastModified(System.currentTimeMillis())
+            return@withContext outFile
+        }
+        val bytes = runCatching {
+            android.util.Base64.decode(base64Audio, android.util.Base64.DEFAULT)
+        }.getOrNull() ?: return@withContext null
+        if (bytes.size <= 128) return@withContext null
+        val tmpFile = File(cacheDir, ".tmp_${System.nanoTime()}.$ext")
+        runCatching {
+            tmpFile.writeBytes(bytes)
+            if (!tmpFile.renameTo(outFile)) {
+                outFile.writeBytes(bytes)
+                tmpFile.delete()
+            }
+        }.onFailure {
+            tmpFile.delete()
+            return@withContext null
+        }
+        trimAudioCacheIfNeeded(cacheDir)
+        outFile
     }
 
     suspend fun fetchCachedAudioFile(

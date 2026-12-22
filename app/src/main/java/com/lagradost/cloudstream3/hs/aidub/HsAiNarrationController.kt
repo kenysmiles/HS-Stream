@@ -145,6 +145,14 @@ class HsAiNarrationController(
     private var generation = 0
     private var voiceEpoch = 0
     private var seekEpoch = 0
+    @Volatile
+    private var sessionSyncRev: Long = 0L
+    @Volatile
+    private var sessionSyncEpoch: String = ""
+    @Volatile
+    private var sessionKnownUntil: Double = 0.0
+    @Volatile
+    private var pendingOcrRescan: Boolean = false
     private var sessionStartedStreamUrl: String = ""
     private var sessionAttemptedStreamUrl: String = ""
     private var sessionResolvedStreamUrl: String = ""
@@ -368,6 +376,7 @@ class HsAiNarrationController(
 
         val voiceOrEmotionChanged = prev.voiceId != newSettings.voiceId ||
             prev.emotionMode != newSettings.emotionMode
+        val ocrRegionChanged = prev.ocrRegionMode != newSettings.ocrRegionMode
         val sourceChanged = prev.sourceMode != newSettings.sourceMode ||
             prev.selectedTrackUrl != newSettings.selectedTrackUrl ||
             prev.customFileUri != newSettings.customFileUri
@@ -375,9 +384,31 @@ class HsAiNarrationController(
 
         if (becameActive || restartSession || forceRefresh || sourceChanged) {
             startOrRestartSession(forceRefresh = forceRefresh)
+        } else if (ocrRegionChanged && session != null) {
+            forceBottomOcrRecovery = false
+            pendingOcrRescan = true
+            sessionSyncRev = 0L
+            sessionSyncEpoch = ""
+            sessionKnownUntil = 0.0
+            readyUntilSec = 0.0
+            coveredRanges.clear()
+            val cutSec = currentCuePositionSec() - 0.5
+            cues.removeAll { it.hardsubOcr && it.startSec >= cutSec }
+            isAwaitingSeekTranslation = true
+            isServerPreparing = true
+            wantsAutoResumeWhenReady = true
+            isPausedByBuffer = true
+            if (!host.isSettingsDialogOpen()) {
+                host.setPausedForBuffering(true)
+            }
+            overlayView?.showStatus("Đang quét lại vùng phụ đề Vietsub...")
+            scheduleDebouncedPoll(60L, priority = 1)
         } else if (voiceOrEmotionChanged) {
             destroyPrewarmSession(cancelOnServer = true)
             voiceEpoch += 1
+            sessionSyncRev = 0L
+            sessionSyncEpoch = ""
+            sessionKnownUntil = 0.0
             wantsAutoResumeWhenReady = true
             isPausedByBuffer = true
             if (!host.isSettingsDialogOpen()) {
@@ -414,6 +445,10 @@ class HsAiNarrationController(
         val myGen = ++generation
         voiceEpoch += 1
         seekEpoch += 1
+        sessionSyncRev = 0L
+        sessionSyncEpoch = ""
+        sessionKnownUntil = 0.0
+        pendingOcrRescan = false
         waitingForWebViewStream = false
         isConnectingSession = false
         isAwaitingSeekTranslation = false
@@ -638,15 +673,12 @@ class HsAiNarrationController(
                     .put("duration", durSec)
                     .put("initialFrom", initPosSec)
                 if (forceRefresh) payload.put("forceRefresh", true)
-                if (forceBottomOcrRecovery) {
-                    payload.put(
-                        "ocrRegion",
-                        JSONObject()
-                            .put("x", 0.05)
-                            .put("y", 0.76)
-                            .put("w", 0.90)
-                            .put("h", 0.22),
-                    )
+                val ocrRegionJson = when {
+                    forceBottomOcrRecovery -> """{"x":0.05,"y":0.76,"w":0.90,"h":0.22}"""
+                    else -> movieSettings.ocrRegionMode.regionJson
+                }
+                if (!ocrRegionJson.isNullOrBlank()) {
+                    payload.put("ocrRegion", JSONObject(ocrRegionJson))
                 }
                 if (!resolvedVideoUrl.isNullOrBlank()) payload.put("videoUrl", resolvedVideoUrl)
                 if (!subtitleUrl.isNullOrBlank()) payload.put("subtitleUrl", subtitleUrl)
@@ -716,6 +748,11 @@ class HsAiNarrationController(
                 val pollVoiceEpoch = voiceEpoch
                 val pollSeekEpoch = seekEpoch
                 val targetWindow = hubConfig?.bufferTargetSeconds ?: 120.0
+                val isRescan = pendingOcrRescan
+                val activeOcrJson = when {
+                    forceBottomOcrRecovery -> """{"x":0.05,"y":0.76,"w":0.90,"h":0.22}"""
+                    else -> movieSettings.ocrRegionMode.regionJson ?: if (isRescan) """{"x":0.0,"y":0.72,"w":1.0,"h":0.28}""" else null
+                }
 
                 val resp = HsAiDubApiClient.getSegments(
                     serverUrl = serverUrl,
@@ -727,8 +764,16 @@ class HsAiNarrationController(
                     targetSeconds = targetWindow,
                     includeAudio = movieSettings.dubEnabled,
                     priority = nextPriority,
+                    ocrRegionJson = activeOcrJson,
+                    rescanOcr = isRescan,
+                    sinceRev = if (!isRescan) sessionSyncRev else 0L,
+                    knownUntil = if (!isRescan) sessionKnownUntil else 0.0,
+                    revEpoch = if (!isRescan) sessionSyncEpoch else "",
                 )
                 if (!isActive || targetGen != generation || !movieSettings.isActive) break
+                if (isRescan && resp != null) {
+                    pendingOcrRescan = false
+                }
 
                 val midFlightChanged = pollVoiceEpoch != voiceEpoch ||
                     requestedVoice != effectiveVoiceId() ||
@@ -771,8 +816,34 @@ class HsAiNarrationController(
                     }
                     break
                 }
-                val cleanSubtitles = resp.subtitles.filterNot { it.hardsubOcr && isHallucinatedOcrText(it.textVi) }
+                val cleanSubtitles = resp.subtitles
+                    .filterNot { it.hardsubOcr && isHallucinatedOcrText(it.textVi) }
+                    .map { cue ->
+                        if (movieSettings.dubEnabled && !cue.inlineAudioBase64.isNullOrBlank() && !cue.audioUrl.isNullOrBlank()) {
+                            val saved = HsAiDubApiClient.saveInlineAudioToCache(appContext, serverUrl, cue.audioUrl, cue.inlineAudioBase64)
+                            if (saved != null) {
+                                audioFilesByKey[audioCacheKey(cue)] = saved
+                            }
+                            cue.copy(inlineAudioBase64 = null)
+                        } else if (cue.inlineAudioBase64 != null) {
+                            cue.copy(inlineAudioBase64 = null)
+                        } else {
+                            cue
+                        }
+                    }
                 mergeIncomingCues(cleanSubtitles)
+                if (resp.rev > 0L && resp.revEpoch.isNotBlank()) {
+                    if (resp.revEpoch != sessionSyncEpoch) {
+                        sessionSyncEpoch = resp.revEpoch
+                        sessionSyncRev = resp.rev
+                        sessionKnownUntil = resp.windowEnd
+                    } else {
+                        sessionSyncRev = maxOf(sessionSyncRev, resp.rev)
+                        if (resp.windowEnd > 0.0) {
+                            sessionKnownUntil = maxOf(sessionKnownUntil, resp.windowEnd)
+                        }
+                    }
+                }
                 if (resp.hlsSyncAnchors.isNotEmpty()) {
                     hlsTimeMapper.ingestServerSyncAnchors(resp.hlsSyncAnchors)
                 }
@@ -1227,6 +1298,9 @@ class HsAiNarrationController(
         // across discontinuity boundaries while mapped manifest cue time remains continuous.
         if (shouldTreatAsSeekJump(rawSec, lastPositionSec, mappedSec, lastMappedPositionSec, hlsTimeMapper.hasPlaylist())) {
             seekEpoch += 1
+            sessionSyncRev = 0L
+            sessionSyncEpoch = ""
+            sessionKnownUntil = 0.0
             suspendPrewarmWork()
             cancelHlsRelayJobs()
             dubAudioPlayer.stop(clearActiveCue = true)
@@ -1524,6 +1598,10 @@ class HsAiNarrationController(
         generation += 1
         voiceEpoch += 1
         seekEpoch += 1
+        sessionSyncRev = 0L
+        sessionSyncEpoch = ""
+        sessionKnownUntil = 0.0
+        pendingOcrRescan = false
         waitingForWebViewStream = false
         isConnectingSession = false
         isAwaitingSeekTranslation = false

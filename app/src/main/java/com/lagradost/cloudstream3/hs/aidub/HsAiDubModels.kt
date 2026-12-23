@@ -80,6 +80,7 @@ data class HsAiVoiceOption(
     fun providerBadge(): String = when (provider.lowercase()) {
         "f5_tts" -> "F5-TTS"
         "edge_tts" -> "Edge"
+        "capcut_tts" -> "CapCut"
         "piper_onnx" -> "Piper"
         "zerotts_onnx" -> "ZeroTTS"
         "donglao_onnx" -> "DongLao"

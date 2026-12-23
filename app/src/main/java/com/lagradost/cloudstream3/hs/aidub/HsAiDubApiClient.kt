@@ -81,12 +81,17 @@ object HsAiDubApiClient {
             }
         }
         val defaultsObj = json.optJSONObject("defaults")
+        val multiObj = json.optJSONObject("multiVoice")
         val bufferObj = json.optJSONObject("buffer")
         val defaultVoice = HsAiDefaultVoices.sanitizeVoiceId(defaultsObj?.optString("selectedVoice"))
+        val multiMale = multiObj?.optString("maleVoice").orEmpty().ifBlank { defaultsObj?.optString("multiMaleVoice").orEmpty() }.trim()
+        val multiFemale = multiObj?.optString("femaleVoice").orEmpty().ifBlank { defaultsObj?.optString("multiFemaleVoice").orEmpty() }.trim()
         val resolvedVoices = parsedVoices.ifEmpty { HsAiDefaultVoices.builtinList }
         HsAiHubConfig(
             voices = resolvedVoices,
             defaultVoiceId = defaultVoice,
+            multiMaleVoice = multiMale,
+            multiFemaleVoice = multiFemale,
             bufferTargetSeconds = bufferObj?.optDouble("targetSeconds", 120.0)?.coerceIn(15.0, 900.0) ?: 120.0,
             bufferResumeSeconds = bufferObj?.optDouble("resumeSeconds", 12.0)?.coerceIn(1.0, 120.0) ?: 12.0,
         )
@@ -119,6 +124,8 @@ object HsAiDubApiClient {
         token: String,
         fromSec: Double,
         voiceId: String,
+        maleVoice: String = "",
+        femaleVoice: String = "",
         emotionMode: String = HsAiEmotionMode.OFF.wireValue,
         targetSeconds: Double,
         includeAudio: Boolean,
@@ -138,6 +145,12 @@ object HsAiDubApiClient {
             append("?from=").append(fromSec)
             append("&fromTime=").append(fromSec)
             append("&voice=").append(safeVoice.urlEncode())
+            if (maleVoice.isNotBlank()) {
+                append("&maleVoice=").append(maleVoice.trim().urlEncode())
+            }
+            if (femaleVoice.isNotBlank()) {
+                append("&femaleVoice=").append(femaleVoice.trim().urlEncode())
+            }
             append("&emotionMode=").append(safeEmotionMode.urlEncode())
             append("&targetSeconds=").append(targetSeconds)
             append("&includeAudio=").append(includeAudio)

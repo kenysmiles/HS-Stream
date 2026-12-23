@@ -145,8 +145,14 @@ object SingleSelectionHelper {
             listView.setItemChecked(select, true)
         }
 
-        selectedIndex.minOrNull()?.let {
-            listView.setSelection(it)
+        selectedIndex.minOrNull()?.let { idx ->
+            listView.setSelection(idx)
+            listView.post {
+                val rowHeight = listView.getChildAt(0)?.height ?: 0
+                val offset = ((listView.height - rowHeight) / 2).coerceAtLeast(0)
+                listView.setSelectionFromTop(idx, offset)
+                listView.requestFocus()
+            }
         }
 
         //  var lastSelectedIndex = if(selectedIndex.isNotEmpty()) selectedIndex.first() else -1

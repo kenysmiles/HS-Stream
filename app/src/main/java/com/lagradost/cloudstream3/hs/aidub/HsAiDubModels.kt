@@ -102,6 +102,8 @@ data class HsAiVoiceOption(
 data class HsAiHubConfig(
     val voices: List<HsAiVoiceOption>,
     val defaultVoiceId: String = HsAiDubPreferences.DEFAULT_VOICE_ID,
+    val multiMaleVoice: String = "",
+    val multiFemaleVoice: String = "",
     val bufferTargetSeconds: Double = 120.0,
     val bufferResumeSeconds: Double = 12.0,
 )
@@ -114,6 +116,8 @@ data class HsAiMovieSettings(
     val neonText: Boolean = true,
     val maskHardsubBox: Boolean = true,
     val voiceId: String = "",
+    val multiMaleVoice: String = "",
+    val multiFemaleVoice: String = "",
     val emotionMode: HsAiEmotionMode = HsAiEmotionMode.OFF,
     val sourceMode: HsAiSourceMode = HsAiSourceMode.AUTO,
     val ocrRegionMode: HsAiOcrRegionMode = HsAiOcrRegionMode.AUTO,
@@ -241,6 +245,17 @@ data class HsAiSegmentsResponse(
 }
 
 object HsAiDefaultVoices {
+    const val AUTO_MULTI_VOICE_ID = "auto_multi"
+
+    val autoMultiOption = HsAiVoiceOption(
+        id = AUTO_MULTI_VOICE_ID,
+        label = "Đa giọng tự động (Nam / Nữ)",
+        description = "Tự nhận diện giọng Nam & Nữ theo nhân vật",
+        gender = "multi",
+        isBuiltin = true,
+        provider = "",
+    )
+
     val builtinList = listOf(
         HsAiVoiceOption("vieneu_thucdoan", "Thục Đoan (Miền Nam)", "Nữ miền Nam - VieNeu - Kể chuyện truyền cảm (Mặc định)", "female", true, "vieneu_onnx"),
         HsAiVoiceOption("piper_ngochuyen", "Ngọc Huyền Pro (Siêu tốc)", "Nữ - Piper - Nhẹ nhàng, review phim & đọc truyện", "female", true, "piper_onnx"),
@@ -257,8 +272,11 @@ object HsAiDefaultVoices {
 
     fun sanitizeVoiceId(voiceId: String?): String {
         val clean = voiceId?.trim().orEmpty()
-        if (clean.isEmpty() || clean.equals("auto_multi", ignoreCase = true)) {
+        if (clean.isEmpty()) {
             return HsAiDubPreferences.DEFAULT_VOICE_ID
+        }
+        if (clean.equals(AUTO_MULTI_VOICE_ID, ignoreCase = true)) {
+            return AUTO_MULTI_VOICE_ID
         }
         return clean
     }

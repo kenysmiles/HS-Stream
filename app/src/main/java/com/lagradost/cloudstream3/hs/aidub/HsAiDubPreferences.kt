@@ -36,17 +36,23 @@ object HsAiDubPreferences {
         prefs(context).edit().putString(KEY_SERVER_URL, normalized).apply()
     }
 
-    fun getDefaultVoiceId(context: Context): String =
-        HsAiDefaultVoices.sanitizeVoiceId(prefs(context).getString(KEY_DEFAULT_VOICE, DEFAULT_VOICE_ID))
+    fun getDefaultVoiceId(context: Context): String {
+        val clean = HsAiDefaultVoices.sanitizeVoiceId(prefs(context).getString(KEY_DEFAULT_VOICE, DEFAULT_VOICE_ID))
+        return if (clean.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) DEFAULT_VOICE_ID else clean
+    }
 
     fun setDefaultVoiceId(context: Context, voiceId: String) {
         val clean = HsAiDefaultVoices.sanitizeVoiceId(voiceId)
-        prefs(context).edit().putString(KEY_DEFAULT_VOICE, clean).apply()
+        val safe = if (clean.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) DEFAULT_VOICE_ID else clean
+        prefs(context).edit().putString(KEY_DEFAULT_VOICE, safe).apply()
     }
 
     fun effectiveVoiceId(context: Context, movieSettings: HsAiMovieSettings): String {
         val clean = movieSettings.voiceId.trim()
-        if (clean.isNotBlank() && !clean.equals("auto_multi", ignoreCase = true)) {
+        if (clean.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) {
+            return HsAiDefaultVoices.AUTO_MULTI_VOICE_ID
+        }
+        if (clean.isNotBlank()) {
             return clean
         }
         return getDefaultVoiceId(context)
@@ -73,7 +79,9 @@ object HsAiDubPreferences {
             .put("originalVolumePercent", settings.originalVolumePercent.coerceIn(0, 100))
             .put("neonText", settings.neonText)
             .put("maskHardsubBox", settings.maskHardsubBox)
-            .put("voiceId", settings.voiceId.takeUnless { it.equals("auto_multi", ignoreCase = true) }.orEmpty())
+            .put("voiceId", settings.voiceId.trim())
+            .put("multiMaleVoice", settings.multiMaleVoice.trim())
+            .put("multiFemaleVoice", settings.multiFemaleVoice.trim())
             .put("emotionMode", settings.emotionMode.wireValue)
             .put("sourceMode", settings.sourceMode.wireValue)
             .put("ocrRegionMode", settings.ocrRegionMode.wireValue)
@@ -91,8 +99,8 @@ object HsAiDubPreferences {
             json.has("keepBgmSfx") -> json.optBoolean("keepBgmSfx", true)
             else -> true
         }
-        val rawVoice = json.optString("voiceId", "")
-        val safeVoice = if (rawVoice.equals("auto_multi", ignoreCase = true)) "" else rawVoice
+        val rawVoice = json.optString("voiceId", "").trim()
+        val safeVoice = if (rawVoice.equals("auto_multi", ignoreCase = true)) HsAiDefaultVoices.AUTO_MULTI_VOICE_ID else rawVoice
         return HsAiMovieSettings(
             dubEnabled = json.optBoolean("dubEnabled", false),
             subVisible = json.optBoolean("subVisible", false),
@@ -101,6 +109,8 @@ object HsAiDubPreferences {
             neonText = json.optBoolean("neonText", true),
             maskHardsubBox = json.optBoolean("maskHardsubBox", true),
             voiceId = safeVoice,
+            multiMaleVoice = json.optString("multiMaleVoice", "").trim(),
+            multiFemaleVoice = json.optString("multiFemaleVoice", "").trim(),
             emotionMode = HsAiEmotionMode.fromWire(json.optString("emotionMode", "off")),
             sourceMode = HsAiSourceMode.fromWire(json.optString("sourceMode", "auto")),
             ocrRegionMode = HsAiOcrRegionMode.fromWire(json.optString("ocrRegionMode", "auto")),

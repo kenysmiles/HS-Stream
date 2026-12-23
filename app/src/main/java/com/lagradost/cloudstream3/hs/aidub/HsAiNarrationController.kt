@@ -252,8 +252,29 @@ class HsAiNarrationController(
         }
     }
 
+    fun getSingleVoiceChoices(): List<HsAiVoiceOption> =
+        (hubConfig?.voices?.takeIf { it.isNotEmpty() } ?: HsAiDefaultVoices.builtinList)
+            .filterNot { it.id.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true) }
+
     fun getVoiceChoices(): List<HsAiVoiceOption> =
-        hubConfig?.voices?.takeIf { it.isNotEmpty() } ?: HsAiDefaultVoices.builtinList
+        listOf(HsAiDefaultVoices.autoMultiOption) + getSingleVoiceChoices()
+
+    fun effectiveMultiVoicePair(settings: HsAiMovieSettings = movieSettings): Pair<String, String> {
+        val choices = getSingleVoiceChoices()
+        val ids = choices.map { it.id }.toSet()
+        val maleId = listOf(settings.multiMaleVoice, hubConfig?.multiMaleVoice.orEmpty())
+            .firstOrNull { it.isNotBlank() && it in ids }
+            ?: choices.firstOrNull { it.gender.equals("male", ignoreCase = true) }?.id
+            ?: choices.firstOrNull()?.id
+            ?: "anhkhoi"
+        val femaleId = listOf(settings.multiFemaleVoice, hubConfig?.multiFemaleVoice.orEmpty())
+            .firstOrNull { it.isNotBlank() && it in ids }
+            ?: choices.firstOrNull { it.id != maleId && it.gender.equals("female", ignoreCase = true) }?.id
+            ?: choices.firstOrNull { it.id != maleId }?.id
+            ?: choices.firstOrNull()?.id
+            ?: "ngochuyen"
+        return maleId to femaleId
+    }
 
     private fun applyFetchedHubConfig(fetched: HsAiHubConfig?) {
         if (fetched == null) return
@@ -263,6 +284,9 @@ class HsAiNarrationController(
 
     fun effectiveVoiceId(): String {
         val raw = HsAiDubPreferences.effectiveVoiceId(appContext, movieSettings)
+        if (raw.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) {
+            return HsAiDefaultVoices.AUTO_MULTI_VOICE_ID
+        }
         val choices = hubConfig?.voices?.takeIf { it.isNotEmpty() } ?: return raw
         if (choices.any { it.id == raw }) return raw
         val hubDef = hubConfig?.defaultVoiceId.orEmpty()
@@ -382,7 +406,11 @@ class HsAiNarrationController(
         }
 
         val voiceOrEmotionChanged = prev.voiceId != newSettings.voiceId ||
-            prev.emotionMode != newSettings.emotionMode
+            prev.emotionMode != newSettings.emotionMode ||
+            (newSettings.voiceId.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true) && (
+                prev.multiMaleVoice != newSettings.multiMaleVoice ||
+                    prev.multiFemaleVoice != newSettings.multiFemaleVoice
+                ))
         val ocrRegionChanged = prev.ocrRegionMode != newSettings.ocrRegionMode
         val sourceChanged = prev.sourceMode != newSettings.sourceMode ||
             prev.selectedTrackUrl != newSettings.selectedTrackUrl ||
@@ -713,6 +741,8 @@ class HsAiNarrationController(
 
                 val initPosSec = currentCuePositionSec()
                 val durSec = ((host.durationMs() ?: 0L) / 1000.0).takeIf { it > 0.0 } ?: 0.0
+                val effVoice = effectiveVoiceId()
+                val multiPair = if (effVoice == HsAiDefaultVoices.AUTO_MULTI_VOICE_ID) effectiveMultiVoicePair() else null
                 val payload = JSONObject()
                     .put("bvid", identity.bvid)
                     .put("cid", identity.cid)
@@ -722,11 +752,15 @@ class HsAiNarrationController(
                     .put("url", referer.ifBlank { rawStreamUrl })
                     .put("streamReferer", referer)
                     .put("sourceMode", chosenMode.wireValue)
-                    .put("voice", effectiveVoiceId())
+                    .put("voice", effVoice)
                     .put("emotionMode", movieSettings.emotionMode.wireValue)
                     .put("enableAsr", enableAsr)
                     .put("duration", durSec)
                     .put("initialFrom", initPosSec)
+                if (multiPair != null) {
+                    payload.put("maleVoice", multiPair.first)
+                    payload.put("femaleVoice", multiPair.second)
+                }
                 if (forceRefresh) payload.put("forceRefresh", true)
                 val ocrRegionJson = when {
                     forceBottomOcrRecovery -> """{"x":0.05,"y":0.76,"w":0.90,"h":0.22}"""
@@ -812,12 +846,15 @@ class HsAiNarrationController(
                     else -> movieSettings.ocrRegionMode.regionJson ?: if (isRescan) """{"x":0.0,"y":0.72,"w":1.0,"h":0.28}""" else null
                 }
 
+                val reqPair = if (requestedVoice == HsAiDefaultVoices.AUTO_MULTI_VOICE_ID) effectiveMultiVoicePair() else null
                 val resp = HsAiDubApiClient.getSegments(
                     serverUrl = serverUrl,
                     sessionId = activeSession.sessionId,
                     token = activeSession.token,
                     fromSec = fromSec,
                     voiceId = requestedVoice,
+                    maleVoice = reqPair?.first.orEmpty(),
+                    femaleVoice = reqPair?.second.orEmpty(),
                     emotionMode = requestedEmotion,
                     targetSeconds = targetWindow,
                     includeAudio = movieSettings.dubEnabled,
@@ -1329,6 +1366,10 @@ class HsAiNarrationController(
 
     private fun isCueVoiceCompatible(cueVoiceId: String, expectedVoice: String): Boolean {
         if (cueVoiceId.isBlank() || cueVoiceId == expectedVoice) return true
+        if (expectedVoice.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) {
+            val pair = effectiveMultiVoicePair()
+            return cueVoiceId == pair.first || cueVoiceId == pair.second
+        }
         val choices = hubConfig?.voices
         if (choices.isNullOrEmpty()) return true
         return choices.none { it.id == expectedVoice }
@@ -2106,12 +2147,15 @@ class HsAiNarrationController(
             } else {
                 PREWARM_STAGE1_LIMIT_SEC
             }
+            val prePair = if (prewarmVoiceId == HsAiDefaultVoices.AUTO_MULTI_VOICE_ID) effectiveMultiVoicePair() else null
             val resp = HsAiDubApiClient.getSegments(
                 serverUrl = serverUrl,
                 sessionId = activePre.sessionId,
                 token = activePre.token,
                 fromSec = 0.0,
                 voiceId = prewarmVoiceId,
+                maleVoice = prePair?.first.orEmpty(),
+                femaleVoice = prePair?.second.orEmpty(),
                 emotionMode = prewarmEmotionMode,
                 targetSeconds = targetSec,
                 includeAudio = movieSettings.dubEnabled,
@@ -2256,6 +2300,7 @@ class HsAiNarrationController(
 
         val voice = effectiveVoiceId()
         val emotion = movieSettings.emotionMode.wireValue
+        val preMultiPair = if (voice == HsAiDefaultVoices.AUTO_MULTI_VOICE_ID) effectiveMultiVoicePair() else null
         val payload = JSONObject()
             .put("bvid", identity.bvid)
             .put("cid", identity.cid)
@@ -2272,6 +2317,10 @@ class HsAiNarrationController(
             .put("initialFrom", 0.0)
             .put("videoUrl", playlistUrl ?: resolvedVideoUrl)
             .put("isPrewarm", true)
+        if (preMultiPair != null) {
+            payload.put("maleVoice", preMultiPair.first)
+            payload.put("femaleVoice", preMultiPair.second)
+        }
         session?.sessionId?.takeIf { it.isNotBlank() }?.let { payload.put("parentSessionId", it) }
         if (!subtitleUrl.isNullOrBlank()) payload.put("subtitleUrl", subtitleUrl)
         if (inlineCuesJson != null) payload.put("inlineCues", inlineCuesJson)

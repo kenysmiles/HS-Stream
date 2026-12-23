@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.InputType
 import android.util.TypedValue
+import android.view.View
 import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.EditText
@@ -157,12 +158,44 @@ object HsAiDubDialog {
         }
 
         val voices = controller.getVoiceChoices()
+        val singleVoices = controller.getSingleVoiceChoices()
+        val initialPair = controller.effectiveMultiVoicePair(working)
         val activeVoiceId = working.voiceId.trim()
             .takeIf { it.isNotBlank() && voices.any { v -> v.id == it } }
             ?: controller.effectiveVoiceId()
         val currentVoiceLabel = voices.firstOrNull { it.id == activeVoiceId }?.formattedTitle()
             ?: voices.firstOrNull()?.formattedTitle()
             ?: activeVoiceId
+
+        val maleVoiceLabel = singleVoices.firstOrNull { it.id == initialPair.first }?.formattedTitle() ?: initialPair.first
+        val femaleVoiceLabel = singleVoices.firstOrNull { it.id == initialPair.second }?.formattedTitle() ?: initialPair.second
+        val maleVoiceRow = actionRow("Giọng Nam (Đa giọng)", maleVoiceLabel) { row ->
+            val labels = singleVoices.map { it.formattedTitle() }
+            val curMaleId = controller.effectiveMultiVoicePair(working).first
+            val curIdx = singleVoices.indexOfFirst { it.id == curMaleId }.coerceAtLeast(0)
+            act?.showDialog(labels, curIdx, "Chọn giọng Nam (Đa giọng AI)", true, {}) { idx ->
+                val picked = singleVoices[idx]
+                working = working.copy(multiMaleVoice = picked.id)
+                row.text = "Giọng Nam (Đa giọng): ${picked.formattedTitle()}"
+            }
+        }
+        val femaleVoiceRow = actionRow("Giọng Nữ (Đa giọng)", femaleVoiceLabel) { row ->
+            val labels = singleVoices.map { it.formattedTitle() }
+            val curFemaleId = controller.effectiveMultiVoicePair(working).second
+            val curIdx = singleVoices.indexOfFirst { it.id == curFemaleId }.coerceAtLeast(0)
+            act?.showDialog(labels, curIdx, "Chọn giọng Nữ (Đa giọng AI)", true, {}) { idx ->
+                val picked = singleVoices[idx]
+                working = working.copy(multiFemaleVoice = picked.id)
+                row.text = "Giọng Nữ (Đa giọng): ${picked.formattedTitle()}"
+            }
+        }
+        fun syncMultiPairVisibility(voiceId: String) {
+            val show = voiceId.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)
+            maleVoiceRow.visibility = if (show) View.VISIBLE else View.GONE
+            femaleVoiceRow.visibility = if (show) View.VISIBLE else View.GONE
+        }
+        syncMultiPairVisibility(activeVoiceId)
+
         val voiceRow = actionRow("Giọng đọc", currentVoiceLabel) { row ->
             val labels = voices.map { it.formattedTitle() }
             val curId = working.voiceId.trim()
@@ -171,8 +204,18 @@ object HsAiDubDialog {
             val curIdx = voices.indexOfFirst { it.id == curId }.coerceAtLeast(0)
             act?.showDialog(labels, curIdx, "Chọn giọng thuyết minh AI", true, {}) { idx ->
                 val picked = voices[idx]
-                working = working.copy(voiceId = picked.id)
+                val nextPair = controller.effectiveMultiVoicePair(working)
+                working = if (picked.id == HsAiDefaultVoices.AUTO_MULTI_VOICE_ID) {
+                    working.copy(
+                        voiceId = picked.id,
+                        multiMaleVoice = working.multiMaleVoice.ifBlank { nextPair.first },
+                        multiFemaleVoice = working.multiFemaleVoice.ifBlank { nextPair.second },
+                    )
+                } else {
+                    working.copy(voiceId = picked.id)
+                }
                 row.text = "Giọng đọc: ${picked.formattedTitle()}"
+                syncMultiPairVisibility(picked.id)
             }
         }
 
@@ -290,6 +333,8 @@ object HsAiDubDialog {
 
         content.addView(sectionHeader("GIỌNG ĐỌC & NGUỒN DỊCH"))
         content.addView(voiceRow)
+        content.addView(maleVoiceRow)
+        content.addView(femaleVoiceRow)
         content.addView(emotionRow)
         content.addView(sourceRow)
         content.addView(ocrRegionRow)

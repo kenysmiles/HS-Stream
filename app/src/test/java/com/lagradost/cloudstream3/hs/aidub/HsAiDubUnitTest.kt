@@ -406,6 +406,55 @@ class HsAiDubUnitTest {
     }
 
     @Test
+    fun narrationController_releasesBufferHoldAtEpisodeEndAndHoldsMidEpisode() {
+        // End-of-episode: readyUntilSec covers up to totalDurationSec even when isComplete=false
+        assertFalse(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 1369.96,
+                effectiveSec = 1367.7,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+                isCurrentlyHolding = true,
+                totalDurationSec = 1369.96,
+            ),
+        )
+        // Very tail (within 0.5s of end) releases hold immediately
+        assertFalse(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = true,
+                readyUntilSec = 1369.55,
+                effectiveSec = 1369.55,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+                isCurrentlyHolding = true,
+                totalDurationSec = 1369.96,
+            ),
+        )
+        // Mid-episode preparing with only 1.0s buffer MUST still hold playback
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = true,
+                readyUntilSec = 101.0,
+                effectiveSec = 100.0,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+                isCurrentlyHolding = true,
+                totalDurationSec = 1369.96,
+            ),
+        )
+    }
+
+    @Test
     fun narrationController_adaptiveSpeedCueIdAnd20MinuteMultiSpeakerStressTest() {
         // 1. cueId identity key and merge preservation
         val c1 = HsAiSubtitleCue(

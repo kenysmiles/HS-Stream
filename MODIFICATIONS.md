@@ -2,6 +2,12 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.13
+
+- mở lại chế độ **Đa giọng tự động (Nam / Nữ)** (`auto_multi`) kèm tùy chọn riêng **Giọng Nam** và **Giọng Nữ** cho từng phim (`HsAiDubDialog`, `HsAiNarrationController`, `HsAiDubModels`, `HsAiDubPreferences`, `HsAiDubApiClient`), đồng bộ thuật toán làm mượt giới tính nhân vật bằng **Viterbi HMM** trên server;
+- tự động cuộn và canh hộp thoại chọn giọng đọc AI ngay giữa vị trí giọng đang được chọn khi mở danh sách (`SingleSelectionHelper`);
+- đồng bộ bộ nhãn **CapCut Cloud TTS** (36 giọng), gắn sao / giọng mặc định từ `/cinema`, chọn vùng quét chữ Vietsub, delta polling, giữ ổn định âm lượng video gốc theo cấu hình và tự khôi phục phiên dịch `404` không mất vùng đệm.
+
 ## 2.0.12
 
 - bổ sung cơ chế **tải trước thuyết minh & Vietsub AI cho tập tiếp theo** theo mô hình 2 giai đoạn kết hợp (`HsAiNarrationController`, `GeneratorPlayer`, `HsAiDubModels`, `HsAiDubApiClient`):

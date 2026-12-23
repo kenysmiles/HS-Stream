@@ -144,6 +144,10 @@ object HsAiDubDialog {
                     working = working.copy(originalVolumePercent = snapped.coerceIn(0, 100))
                     volLabel.text = "Âm lượng video gốc khi thuyết minh: ${working.originalVolumePercent}%"
                     if (fromUser) {
+                        if (working.originalVolumePercent < 100 && !working.duckingEnabled) {
+                            working = working.copy(duckingEnabled = true)
+                            duckingToggle.isChecked = true
+                        }
                         controller.previewOriginalVolume(working.duckingEnabled, working.originalVolumePercent)
                     }
                 }

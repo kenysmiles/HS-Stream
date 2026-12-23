@@ -78,6 +78,7 @@ data class HsAiVoiceOption(
     val isDefault: Boolean = false,
 ) {
     fun providerBadge(): String = when (provider.lowercase()) {
+        "f5_tts" -> "F5-TTS"
         "edge_tts" -> "Edge"
         "piper_onnx" -> "Piper"
         "zerotts_onnx" -> "ZeroTTS"

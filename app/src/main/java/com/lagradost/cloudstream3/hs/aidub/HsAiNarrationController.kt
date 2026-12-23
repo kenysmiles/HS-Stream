@@ -335,7 +335,7 @@ class HsAiNarrationController(
 
     fun previewOriginalVolume(duckingEnabled: Boolean, volumePercent: Int) {
         val clamped = (volumePercent.coerceIn(0, 100)) / 100f
-        if (movieSettings.dubEnabled && duckingEnabled && !isPausedByBuffer) {
+        if (movieSettings.dubEnabled && duckingEnabled) {
             host.setOriginalVideoVolume(true, clamped)
         } else {
             host.setOriginalVideoVolume(false, 1.0f)
@@ -344,7 +344,7 @@ class HsAiNarrationController(
 
     private fun applyConfiguredOriginalVolume() {
         val s = movieSettings
-        val shouldApply = s.dubEnabled && s.duckingEnabled && !isPausedByBuffer
+        val shouldApply = s.dubEnabled && s.duckingEnabled
         mainHandler.post {
             host.setOriginalVideoVolume(
                 duckActive = shouldApply,
@@ -1502,7 +1502,7 @@ class HsAiNarrationController(
             if (dubAudioPlayer.isSpeaking()) {
                 dubAudioPlayer.pause()
             }
-            host.setOriginalVideoVolume(false, 1.0f)
+            applyConfiguredOriginalVolume()
             return
         }
 
@@ -1665,7 +1665,7 @@ class HsAiNarrationController(
     fun onHostPaused() {
         suspendPrewarmWork()
         dubAudioPlayer.pause()
-        host.setOriginalVideoVolume(false, 1.0f)
+        applyConfiguredOriginalVolume()
     }
 
     fun stopSession(clearStatus: Boolean = true) {

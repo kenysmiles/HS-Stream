@@ -1679,7 +1679,7 @@ class HsAiNarrationController(
                 dueCues += idx to c
             } else if (canPreShift && (c.startSec - effectiveSec) <= (MAX_PRE_SHIFT_SEC + 0.05)) {
                 val cached = getValidCachedAudioFile(audioCacheKey(c))
-                if (computeCueTriggerStart(cues, idx, c, cached) <= effectiveSec) {
+                if (computeCueTriggerStart(c, idx, cached) <= effectiveSec) {
                     dueCues += idx to c
                 }
             }

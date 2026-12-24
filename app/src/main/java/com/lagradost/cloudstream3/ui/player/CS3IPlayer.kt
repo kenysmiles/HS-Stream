@@ -1327,7 +1327,8 @@ class CS3IPlayer : IPlayer {
                         else -> isLayout(PHONE or EMULATOR) to false
                     }
 
-                    val audioProcessors = if (lowRes) emptyArray() else arrayOf(vocalDuckingProcessor)
+                    val audioProcessors: Array<androidx.media3.common.audio.AudioProcessor> =
+                        if (lowRes) emptyArray() else arrayOf(vocalDuckingProcessor)
                     val factory = if (isSoftwareDecodingEnabled) {
                         FixedNextRenderersFactory(context, audioProcessors).apply {
                             setEnableDecoderFallback(true)

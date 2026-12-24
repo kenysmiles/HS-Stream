@@ -41,6 +41,7 @@ import androidx.media3.ui.DefaultTimeBar
 import androidx.media3.ui.SubtitleView
 import androidx.media3.ui.TimeBar
 import androidx.preference.PreferenceManager
+import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import androidx.vectordrawable.graphics.drawable.AnimatedVectorDrawableCompat
 import com.github.rubensousa.previewseekbar.PreviewBar
 import com.github.rubensousa.previewseekbar.media3.PreviewTimeBar
@@ -399,7 +400,7 @@ class PlayerView @JvmOverloads constructor(
                 val ctx = context
                 val settingsManager = PreferenceManager.getDefaultSharedPreferences(ctx)
                 val cs3 = player as? CS3IPlayer ?: return
-                if (BuildConfig.Q10_LITE) {
+                if (HsDeviceProfile.isLowResourceDevice(ctx)) {
                     cs3.cacheSize = 12L * 1024L * 1024L
                     cs3.simpleCacheSize = 64L * 1024L * 1024L
                     cs3.videoBufferMs = 30_000L

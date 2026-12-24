@@ -2,6 +2,18 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.14
+
+- khắc phục triệt để tình trạng **thuyết minh AI bị mất chữ / mất vế câu** và **đang xem một lúc thì ngừng thuyết minh**:
+  - đồng bộ nới ngưỡng bỏ câu ngắn giữa chuỗi đối thoại nhanh (`MAX_DRIFT_SEC = 8.5s`, chỉ bỏ khi backlog `>= 4` câu và quá `max(end + 4.8s, start + 6.2s)`);
+  - sửa bộ hẹn giờ `safetyReleaseRunnable` trong `HsDubAudioPlayer` không cắt ngang cuối câu đang phát;
+  - loại bỏ hiện tượng tự quét lại vùng OCR giữa tập làm mất 200+ câu thoại đã dịch, tự hồi phục đồng bộ delta (`sinceRev`/`knownUntil`) nếu thiếu câu chưa có audio, và đồng bộ `audioFilesByKey` với file cache trên đĩa (bảo vệ file mới dùng 15 phút, tự tải lại nếu file bị dọn).
+- tối ưu mạnh và sửa lỗi **giật lag / thoát ứng dụng (crash / OOM)** trên **máy chiếu 32-bit (`app-stable-standard-armeabi-v7a-release`)** khi bật Thuyết minh AI (`HsDeviceProfile.isLowResourceDevice`):
+  - tự động kích hoạt chế độ nhẹ cho thiết bị 32-bit ARM (`!Process.is64Bit()`) / RAM thấp dù cài bản `standard`;
+  - chuyển tải lên HLS relay sang **ghi stream trực tiếp ra file tạm trên đĩa (`fetchAndNormalizeRelayBatchToFile` + `asRequestBody()`)**, triệt tiêu đỉnh RAM `35–60 MB` gây `OutOfMemoryError`;
+  - thay `ExoPlayer` lồng tiếng bằng **1 player audio-only duy nhất** với `MediaCodecAudioRenderer` và buffer siêu nhẹ (`512 KB`, tắt `standbyPlayer` trên máy 32-bit);
+  - tự động tắt `PreviewGenerator`, tắt tải trước tập tiếp theo ngầm, bỏ DSP PCM nặng (dùng volume native), hạ buffer video (`12 MB` / `720p` mặc định), giảm tần suất tick UI (`160ms` không tạo list rác) và tắt bóng mờ `12px` trên `HsAiOverlayView`.
+
 ## 2.0.13
 
 - mở lại chế độ **Đa giọng tự động (Nam / Nữ)** (`auto_multi`) kèm tùy chọn riêng **Giọng Nam** và **Giọng Nữ** cho từng phim (`HsAiDubDialog`, `HsAiNarrationController`, `HsAiDubModels`, `HsAiDubPreferences`, `HsAiDubApiClient`), đồng bộ thuật toán làm mượt giới tính nhân vật bằng **Viterbi HMM** trên server;

@@ -1,9 +1,10 @@
 package com.lagradost.cloudstream3.hs.aidub
 
+import android.content.Context
 import android.webkit.CookieManager
-import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import com.lagradost.cloudstream3.hs.providers.KKPhimHlsSanitizer
 import com.lagradost.cloudstream3.hs.providers.YanHH3DPlayback
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,8 @@ import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import okhttp3.Response
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -32,6 +35,12 @@ data class ResolvedSanitizedPlaylist(
 
 data class NormalizedRelayBatch(
     val bytes: ByteArray,
+    val segPtsHeader: String = "",
+)
+
+data class NormalizedRelayBatchFile(
+    val file: File,
+    val byteLength: Long,
     val segPtsHeader: String = "",
 )
 
@@ -139,6 +148,96 @@ object HsAiHlsRelayHelper {
         onSegmentPts = null,
     )?.bytes
 
+    /**
+     * Streams each segment directly to a temp file on disk so 32-bit `armeabi-v7a` projectors
+     * never hold multiple `.ts` segments + a giant contiguous `ByteArray` in JVM heap simultaneously.
+     */
+    suspend fun fetchAndNormalizeRelayBatchToFile(
+        context: Context,
+        batch: HsAiRelayBatch,
+        defaultHeaders: Map<String, String> = emptyMap(),
+        webViewBytesFetcher: (suspend (String) -> ByteArray?)? = null,
+        onSegmentPts: ((segIndex: Int, pts0: Double, actualDur: Double?) -> Unit)? = null,
+    ): NormalizedRelayBatchFile? = withContext(Dispatchers.IO) {
+        if (batch.urls.isEmpty()) return@withContext null
+
+        val headers = LinkedHashMap<String, String>().apply {
+            putAll(defaultHeaders)
+            if (batch.referer.isNotBlank() && !keys.any { it.equals("Referer", ignoreCase = true) }) {
+                put("Referer", batch.referer)
+            }
+        }
+
+        val tmpFile = File(context.cacheDir, "suri_relay_${System.nanoTime()}.tmp")
+        var totalBytes = 0L
+        var completedOk = false
+        try {
+            val initBytes = if (batch.initUrl.isNotBlank()) {
+                fetchBytesWithFallback(batch.initUrl, headers, webViewBytesFetcher, byteRange = batch.initByteRange)
+            } else {
+                null
+            }
+            val aesKeyBytes = if (batch.keyMethod.equals("AES-128", ignoreCase = true) && batch.keyUri.isNotBlank()) {
+                fetchBytesWithFallback(batch.keyUri, headers, webViewBytesFetcher)
+            } else {
+                null
+            }
+
+            val segPtsEntries = ArrayList<String>(batch.urls.size)
+            val firstSegIdx = batch.segIndices.firstOrNull() ?: 0
+            val lowRes = HsDeviceProfile.isLowResourceDevice(context)
+
+            FileOutputStream(tmpFile).use { fos ->
+                if (initBytes != null && initBytes.isNotEmpty()) {
+                    fos.write(initBytes)
+                    totalBytes += initBytes.size.toLong()
+                }
+                for (idx in batch.urls.indices) {
+                    coroutineContext.ensureActive()
+                    val url = batch.urls[idx]
+                    var bytes = fetchBytesWithFallback(url, headers, webViewBytesFetcher) ?: return@withContext null
+                    if (bytes.isEmpty()) return@withContext null
+                    val seqNo = batch.segIndices.getOrNull(idx) ?: (firstSegIdx + idx)
+                    if (aesKeyBytes != null && aesKeyBytes.size == 16) {
+                        bytes = decryptAes128(bytes, aesKeyBytes, batch.keyIvHex, seqNo) ?: bytes
+                    }
+                    bytes = stripDisguisedPngHeaderIfNeeded(bytes)
+                    val span = HsAiHlsTimeMapper.parseTsSegmentPtsSpan(bytes)
+                    val pts0 = span?.pts0 ?: HsAiHlsTimeMapper.parseMp4SegmentTfdtSec(bytes)
+                    if (pts0 != null && pts0.isFinite() && pts0 >= 0.0) {
+                        val dur = span?.actualDur
+                        onSegmentPts?.invoke(seqNo, pts0, dur)
+                        val durPart = if (dur != null && dur > 0.05) "%.3f".format(java.util.Locale.US, dur) else ""
+                        segPtsEntries += "$seqNo:${"%.3f".format(java.util.Locale.US, pts0)}:$durPart"
+                    }
+                    fos.write(bytes)
+                    totalBytes += bytes.size.toLong()
+                    if (lowRes && idx < batch.urls.lastIndex) {
+                        fos.flush()
+                    }
+                }
+            }
+            if (totalBytes <= 0L) return@withContext null
+            completedOk = true
+            NormalizedRelayBatchFile(
+                file = tmpFile,
+                byteLength = totalBytes,
+                segPtsHeader = segPtsEntries.joinToString(","),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: OutOfMemoryError) {
+            runCatching { System.gc() }
+            null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (!completedOk) {
+                runCatching { tmpFile.delete() }
+            }
+        }
+    }
+
     suspend fun fetchAndNormalizeRelayBatchWithPts(
         batch: HsAiRelayBatch,
         defaultHeaders: Map<String, String> = emptyMap(),
@@ -166,7 +265,7 @@ object HsAiHlsRelayHelper {
             null
         }
 
-        val parallelism = if (BuildConfig.Q10_LITE) 2 else 3
+        val parallelism = if (HsDeviceProfile.isLowResourceDevice()) 1 else 2
         val segResults = arrayOfNulls<ByteArray>(batch.urls.size)
         val segPtsEntries = arrayOfNulls<String>(batch.urls.size)
         val firstSegIdx = batch.segIndices.firstOrNull() ?: 0
@@ -338,12 +437,22 @@ object HsAiHlsRelayHelper {
         startByte: Long = 0L,
         endByte: Long = 420_000L,
     ): ByteArray? = withContext(Dispatchers.IO) {
+        val cappedEnd = if (HsDeviceProfile.isLowResourceDevice()) {
+            minOf(endByte, startByte + 750_000L)
+        } else {
+            endByte
+        }
         val headers = LinkedHashMap<String, String>().apply {
             if (referer.isNotBlank()) put("Referer", referer)
-            put("Range", "bytes=$startByte-$endByte")
+            put("Range", "bytes=$startByte-$cappedEnd")
             putCookieIfAvailable(mediaUrl)
         }
-        fetchViaOkHttp(mediaUrl, headers)
+        try {
+            fetchViaOkHttp(mediaUrl, headers)
+        } catch (_: OutOfMemoryError) {
+            runCatching { System.gc() }
+            null
+        }
     }
 }
 

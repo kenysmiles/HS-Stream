@@ -14,6 +14,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
+import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.ui.settings.Globals.EMULATOR
 import com.lagradost.cloudstream3.ui.settings.Globals.TV
@@ -28,7 +29,10 @@ class HsAiOverlayView @JvmOverloads constructor(
     private val statusPill: TextView
     private val subtitleView: TextView
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val lowResourceDevice = HsDeviceProfile.isLowResourceDevice(context)
     private var lastSubtitleClearAt = 0L
+    private var lastStatusText = ""
+    private var lastSubtitleText = ""
 
     private val maskBackdropDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
@@ -114,11 +118,19 @@ class HsAiOverlayView @JvmOverloads constructor(
     fun showStatus(message: String, autoHideMs: Long = 0L) {
         mainHandler.removeCallbacks(hideStatusRunnable)
         if (message.isBlank()) {
-            statusPill.isVisible = false
+            if (statusPill.isVisible || lastStatusText.isNotEmpty()) {
+                lastStatusText = ""
+                statusPill.isVisible = false
+            }
             return
         }
-        statusPill.text = message
-        statusPill.isVisible = true
+        if (message != lastStatusText) {
+            lastStatusText = message
+            statusPill.text = message
+        }
+        if (!statusPill.isVisible) {
+            statusPill.isVisible = true
+        }
         if (autoHideMs > 0L) {
             mainHandler.postDelayed(hideStatusRunnable, autoHideMs)
         }
@@ -126,7 +138,9 @@ class HsAiOverlayView @JvmOverloads constructor(
 
     fun applyStyle(neonText: Boolean, maskHardsubBox: Boolean) {
         subtitleView.background = if (maskHardsubBox) maskBackdropDrawable else plainBackdropDrawable
-        if (neonText) {
+        if (lowResourceDevice) {
+            subtitleView.setShadowLayer(2.5f, 0f, 1.5f, Color.BLACK)
+        } else if (neonText) {
             subtitleView.setShadowLayer(12f, 0f, 0f, 0xFF00E5FF.toInt())
         } else {
             subtitleView.setShadowLayer(4f, 1.5f, 1.5f, Color.BLACK)
@@ -136,19 +150,29 @@ class HsAiOverlayView @JvmOverloads constructor(
     fun setSubtitleText(text: String?) {
         val clean = text?.trim().orEmpty()
         if (clean.isEmpty()) {
-            subtitleView.text = ""
-            // Keep black box stable across <350ms inter-cue transitions when masking burned-in sub
-            if (lastSubtitleClearAt == 0L) lastSubtitleClearAt = System.currentTimeMillis()
-            subtitleView.isVisible = false
+            if (lastSubtitleText.isNotEmpty() || subtitleView.isVisible) {
+                lastSubtitleText = ""
+                subtitleView.text = ""
+                // Keep black box stable across <350ms inter-cue transitions when masking burned-in sub
+                if (lastSubtitleClearAt == 0L) lastSubtitleClearAt = System.currentTimeMillis()
+                subtitleView.isVisible = false
+            }
             return
         }
         lastSubtitleClearAt = 0L
-        subtitleView.text = clean
-        subtitleView.isVisible = true
+        if (clean != lastSubtitleText) {
+            lastSubtitleText = clean
+            subtitleView.text = clean
+        }
+        if (!subtitleView.isVisible) {
+            subtitleView.isVisible = true
+        }
     }
 
     fun clearAll() {
         mainHandler.removeCallbacks(hideStatusRunnable)
+        lastStatusText = ""
+        lastSubtitleText = ""
         statusPill.text = ""
         statusPill.isVisible = false
         subtitleView.text = ""

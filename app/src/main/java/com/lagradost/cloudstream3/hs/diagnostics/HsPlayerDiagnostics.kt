@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.PlaybackException
 import com.lagradost.cloudstream3.BuildConfig
+import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -100,6 +101,7 @@ object HsPlayerDiagnostics {
             appendLine("Lỗi phát gần nhất: ${lastPlaybackFailure ?: "Chưa ghi nhận"}")
             appendLine("Phiên bản: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("Biến thể Q10 Lite: ${BuildConfig.Q10_LITE}")
+            appendLine("Tối ưu thiết bị 32-bit / RAM thấp: ${HsDeviceProfile.isLowResourceDevice(context)}")
             appendLine("Thiết bị: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Android: ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
             appendLine("ABI: ${Build.SUPPORTED_ABIS.joinToString()}")

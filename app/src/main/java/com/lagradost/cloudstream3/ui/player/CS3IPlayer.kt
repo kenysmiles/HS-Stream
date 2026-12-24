@@ -92,6 +92,7 @@ import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.debugAssert
 import com.lagradost.cloudstream3.hs.aidub.HsAiHlsTimeMapper
+import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import com.lagradost.cloudstream3.hs.aidub.HsVocalDuckingAudioProcessor
 import com.lagradost.cloudstream3.hs.diagnostics.HsPlayerDiagnostics
 import com.lagradost.cloudstream3.mvvm.logError
@@ -395,10 +396,10 @@ class CS3IPlayer : IPlayer {
         // click on TV. An explicit false from the caller is still respected.
         isPlaying = autoPlay ?: true
 
-        // Q10 keeps its decoder, audio sink and Surface alive while replacing an online
-        // media source. Recreating those objects is the visible one-frame hitch on this
-        // low-memory projector. Remove the per-item listener before attaching the next one.
-        val reuseOnlinePlayer = BuildConfig.Q10_LITE && link != null && exoPlayer != null
+        val lightweightMode = HsDeviceProfile.isLowResourceDevice(context)
+        // Low-resource / 32-bit devices keep their decoder, audio sink and Surface alive while replacing an online
+        // media source. Recreating those objects causes hitches and OOMs on projectors.
+        val reuseOnlinePlayer = lightweightMode && link != null && exoPlayer != null
         if (reuseOnlinePlayer) {
             playerListener?.let { exoPlayer?.removeListener(it) }
             playerListener = null
@@ -410,7 +411,7 @@ class CS3IPlayer : IPlayer {
         if (link != null) {
             // only video support atm
             (imageGenerator as? PreviewGenerator)?.let { gen ->
-                if (preview && !BuildConfig.Q10_LITE) {
+                if (preview && !lightweightMode) {
                     gen.load(link, sameEpisode)
                 } else {
                     gen.clear(sameEpisode)
@@ -420,7 +421,7 @@ class CS3IPlayer : IPlayer {
             loadOnlinePlayer(context, link)
         } else if (data != null) {
             (imageGenerator as? PreviewGenerator)?.let { gen ->
-                if (preview && !BuildConfig.Q10_LITE) {
+                if (preview && !lightweightMode) {
                     gen.load(context, data, sameEpisode)
                 } else {
                     gen.clear(sameEpisode)
@@ -1315,8 +1316,9 @@ class CS3IPlayer : IPlayer {
                         context.getString(R.string.software_decoding_key),
                         -1
                     )
+                    val lowRes = HsDeviceProfile.isLowResourceDevice(context)
                     val (isSoftwareDecodingEnabled, isSoftwareDecodingPreferred) = when {
-                        BuildConfig.Q10_LITE -> false to false
+                        lowRes -> false to false
                         current == 0 -> true to false // HW+SW, aka on but prefer hw
                         current == 2 -> true to true // SW+HW, aka on but prefer sw
                         current == 1 -> false to false // HW, aka off
@@ -1325,8 +1327,9 @@ class CS3IPlayer : IPlayer {
                         else -> isLayout(PHONE or EMULATOR) to false
                     }
 
+                    val audioProcessors = if (lowRes) emptyArray() else arrayOf(vocalDuckingProcessor)
                     val factory = if (isSoftwareDecodingEnabled) {
-                        FixedNextRenderersFactory(context, arrayOf(vocalDuckingProcessor)).apply {
+                        FixedNextRenderersFactory(context, audioProcessors).apply {
                             setEnableDecoderFallback(true)
                             setExtensionRendererMode(
                                 if (isSoftwareDecodingPreferred)
@@ -1337,7 +1340,7 @@ class CS3IPlayer : IPlayer {
                         }
                     } else {
                         // no nextlib = EXTENSION_RENDERER_MODE_OFF
-                        HsDefaultRenderersFactory(context, arrayOf(vocalDuckingProcessor))
+                        HsDefaultRenderersFactory(context, audioProcessors)
                     }
 
                     val style = CustomDecoder.style
@@ -1443,7 +1446,7 @@ class CS3IPlayer : IPlayer {
                 .setLoadControl(
                     DefaultLoadControl.Builder()
                         .setTargetBufferBytes(
-                            if (BuildConfig.Q10_LITE) {
+                            if (HsDeviceProfile.isLowResourceDevice(context)) {
                                 12 * 1024 * 1024
                             } else if (cacheSize <= 0) {
                                 DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES
@@ -1452,20 +1455,20 @@ class CS3IPlayer : IPlayer {
                             }
                         )
                         .setBackBuffer(
-                            if (BuildConfig.Q10_LITE) 5000 else 30000,
+                            if (HsDeviceProfile.isLowResourceDevice(context)) 5000 else 30000,
                             true
                         )
                         .setBufferDurationsMs(
-                            if (BuildConfig.Q10_LITE) 10000 else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                            if (BuildConfig.Q10_LITE) {
+                            if (HsDeviceProfile.isLowResourceDevice(context)) 10000 else DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+                            if (HsDeviceProfile.isLowResourceDevice(context)) {
                                 30000
                             } else if (videoBufferMs <= 0) {
                                 DefaultLoadControl.DEFAULT_MAX_BUFFER_MS
                             } else {
                                 videoBufferMs.toInt()
                             },
-                            if (BuildConfig.Q10_LITE) 1500 else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
-                            if (BuildConfig.Q10_LITE) 3000 else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+                            if (HsDeviceProfile.isLowResourceDevice(context)) 1500 else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_MS,
+                            if (HsDeviceProfile.isLowResourceDevice(context)) 3000 else DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
                         ).build()
                 )
 
@@ -1588,7 +1591,7 @@ class CS3IPlayer : IPlayer {
                 source
             }
         }
-        return ((if (BuildConfig.Q10_LITE) exoPlayer else null) ?: exoPlayerBuilder.build()).apply {
+        return ((if (HsDeviceProfile.isLowResourceDevice(context)) exoPlayer else null) ?: exoPlayerBuilder.build()).apply {
             setPlayWhenReady(playWhenReady)
             // Merge video, subtitles and external audio tracks
             val allSources = listOf(videoMediaSource) + subSources + audioSources
@@ -1617,9 +1620,9 @@ class CS3IPlayer : IPlayer {
             context.getString(if (context.isUsingMobileData()) R.string.quality_pref_mobile_data_key else R.string.quality_pref_key),
             Int.MAX_VALUE
         )
-        // 720p is the safe default for Q10. A manually selected 1080p value is
+        // 720p is the safe default for Q10 / 32-bit projectors. A manually selected 1080p value is
         // preserved, so this is a default rather than a hard resolution cap.
-        val maxVideoHeight = if (BuildConfig.Q10_LITE && selectedMaxVideoHeight == Int.MAX_VALUE) {
+        val maxVideoHeight = if (HsDeviceProfile.isLowResourceDevice(context) && selectedMaxVideoHeight == Int.MAX_VALUE) {
             720
         } else {
             selectedMaxVideoHeight

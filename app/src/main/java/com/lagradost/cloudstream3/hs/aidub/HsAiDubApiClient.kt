@@ -1,9 +1,9 @@
 package com.lagradost.cloudstream3.hs.aidub
 
 import android.content.Context
-import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.USER_AGENT
 import com.lagradost.cloudstream3.app
+import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -13,6 +13,7 @@ import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
@@ -29,12 +30,14 @@ object HsAiDubApiClient {
     private val binaryMediaType = "application/octet-stream".toMediaType()
     private const val MAX_AUDIO_CACHE_BYTES_STANDARD = 48L * 1024L * 1024L
     private const val MAX_AUDIO_CACHE_BYTES_Q10 = 16L * 1024L * 1024L
+    private const val CACHE_PROTECT_RECENT_MS = 15L * 60L * 1000L
 
     private val apiClient by lazy {
+        val lowRes = HsDeviceProfile.isLowResourceDevice()
         app.baseClient.newBuilder()
             .dispatcher(okhttp3.Dispatcher().apply {
-                maxRequests = 24
-                maxRequestsPerHost = 12
+                maxRequests = if (lowRes) 8 else 24
+                maxRequestsPerHost = if (lowRes) 4 else 12
             })
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
@@ -43,10 +46,11 @@ object HsAiDubApiClient {
     }
 
     private val relayUploadClient by lazy {
+        val lowRes = HsDeviceProfile.isLowResourceDevice()
         app.baseClient.newBuilder()
             .dispatcher(okhttp3.Dispatcher().apply {
-                maxRequests = 8
-                maxRequestsPerHost = 4
+                maxRequests = if (lowRes) 4 else 8
+                maxRequestsPerHost = if (lowRes) 2 else 4
             })
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(90, TimeUnit.SECONDS)
@@ -284,6 +288,41 @@ object HsAiDubApiClient {
         parseHlsRelay(json.optJSONObject("hlsRelay"))
     }
 
+    suspend fun uploadHlsBatchFile(
+        serverUrl: String,
+        sessionId: String,
+        token: String,
+        batchKey: String,
+        file: File,
+        segPtsHeader: String = "",
+    ): HsAiHlsRelayInstruction? = withContext(Dispatchers.IO) {
+        if (!file.isFile || file.length() <= 0L) return@withContext null
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val url = "$base/api/watch/sessions/${sessionId.urlEncode()}/hls-relay?batchKey=${batchKey.urlEncode()}"
+        val extraHeaders = if (segPtsHeader.isNotBlank()) mapOf("X-Suri-Seg-Pts" to segPtsHeader) else emptyMap()
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .post(file.asRequestBody(binaryMediaType))
+        if (token.isNotBlank()) {
+            builder.header("X-Session-Token", token)
+        }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) builder.header(k, v)
+        }
+        val text = try {
+            executeCancellableCall(relayUploadClient.newCall(builder.build())) { resp ->
+                if (!resp.isSuccessful) null else resp.body.string()
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } ?: return@withContext null
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+        parseHlsRelay(json.optJSONObject("hlsRelay"))
+    }
+
     suspend fun uploadHlsBatch(
         serverUrl: String,
         sessionId: String,
@@ -398,7 +437,7 @@ object HsAiDubApiClient {
             tmpFile.delete()
             return@withContext null
         }
-        trimAudioCacheIfNeeded(cacheDir)
+        trimAudioCacheIfNeeded(context, cacheDir)
         outFile
     }
 
@@ -451,18 +490,23 @@ object HsAiDubApiClient {
             return@withContext null
         }
 
-        trimAudioCacheIfNeeded(cacheDir)
+        trimAudioCacheIfNeeded(context, cacheDir)
         outFile
     }
 
-    private fun trimAudioCacheIfNeeded(cacheDir: File) {
-        val capBytes = if (BuildConfig.Q10_LITE) MAX_AUDIO_CACHE_BYTES_Q10 else MAX_AUDIO_CACHE_BYTES_STANDARD
+    private fun trimAudioCacheIfNeeded(context: Context, cacheDir: File) {
+        val capBytes = if (HsDeviceProfile.isLowResourceDevice(context)) MAX_AUDIO_CACHE_BYTES_Q10 else MAX_AUDIO_CACHE_BYTES_STANDARD
         val files = cacheDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".tmp_") } ?: return
         var total = files.sumOf { it.length() }
         if (total <= capBytes) return
+        val now = System.currentTimeMillis()
+        val hardCap = capBytes * 135 / 100
+        val targetBytes = capBytes * 80 / 100
         val sorted = files.sortedBy { it.lastModified() }
         for (f in sorted) {
-            if (total <= capBytes * 80 / 100) break
+            if (total <= targetBytes) break
+            // Never evict recently-touched active episode audio unless total exceeds hard ceiling
+            if (total <= hardCap && (now - f.lastModified()) < CACHE_PROTECT_RECENT_MS) continue
             val len = f.length()
             if (f.delete()) total -= len
         }

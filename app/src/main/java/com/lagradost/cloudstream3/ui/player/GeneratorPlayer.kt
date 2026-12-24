@@ -72,6 +72,7 @@ import com.lagradost.cloudstream3.isAnimeOp
 import com.lagradost.cloudstream3.isEpisodeBased
 import com.lagradost.cloudstream3.isLiveStream
 import com.lagradost.cloudstream3.isMovieType
+import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import com.lagradost.cloudstream3.hs.aidub.HsAiDubDialog
 import com.lagradost.cloudstream3.hs.aidub.HsAiNarrationController
 import com.lagradost.cloudstream3.hs.aidub.HsAiSourceMode
@@ -2484,7 +2485,7 @@ class GeneratorPlayer : FullScreenPlayer() {
     @MainThread
     private fun prepareForEpisodeChange() {
         player.saveData()
-        if (BuildConfig.Q10_LITE) {
+        if (HsDeviceProfile.isLowResourceDevice(context)) {
             persistHsHistoryNow()
             clearHsHistoryPlayback()
             hsAiController?.stopSession(clearStatus = true)

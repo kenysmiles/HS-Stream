@@ -1154,6 +1154,57 @@ class HsAiDubUnitTest {
         assertFalse(expired.complete)
     }
 
+    @Test
+    fun narrationController_preventsMidEpisodeWipeAndShortCueDrops() {
+        // 1. Mid-episode hallucinated lines must NOT wipe an active episode session
+        assertFalse(
+            HsAiNarrationController.shouldTriggerPoisonedCacheRecovery(
+                alreadyRecovered = false,
+                existingCuesCount = 120,
+                playedCuesCount = 40,
+                cleanIncomingCount = 10,
+                badHardsubCount = 3,
+                totalIncomingCount = 13,
+            ),
+        )
+        // Fresh poisoned cache (0 clean cues, all >= 3 incoming bad) CAN trigger once
+        assertTrue(
+            HsAiNarrationController.shouldTriggerPoisonedCacheRecovery(
+                alreadyRecovered = false,
+                existingCuesCount = 0,
+                playedCuesCount = 0,
+                cleanIncomingCount = 0,
+                badHardsubCount = 3,
+                totalIncomingCount = 3,
+            ),
+        )
+
+        // 2. Short mid-sentence continuation cue (0.75s, 2.8s behind video) must NOT be skipped
+        val c1 = HsAiSubtitleCue(index = 1, cueId = "s1", startSec = 10.0, endSec = 10.75, textVi = "thì điều quan trọng nhất", audioReady = true, audioUrl = "/api/audio/1.mp3")
+        val c2 = HsAiSubtitleCue(index = 2, cueId = "s2", startSec = 10.8, endSec = 12.0, textVi = "là bảo vệ đồng đội", audioReady = true, audioUrl = "/api/audio/2.mp3")
+        val c3 = HsAiSubtitleCue(index = 3, cueId = "s3", startSec = 12.1, endSec = 13.0, textVi = "và chiến thắng!", audioReady = true, audioUrl = "/api/audio/3.mp3")
+        assertFalse(
+            HsAiNarrationController.shouldSkipOverflowedDueCue(
+                dueCues = listOf(0 to c1, 1 to c2, 2 to c3),
+                cue = c1,
+                effectiveSec = 13.55,
+                isCachedReady = { true },
+            ),
+        )
+
+        // 3. Only when backlog >= 4 ready cues AND well past tolerance (> end + 4.8 && > start + 6.2) should it skip
+        val c4 = HsAiSubtitleCue(index = 4, cueId = "s4", startSec = 13.1, endSec = 14.5, textVi = "nhanh lên nào!", audioReady = true, audioUrl = "/api/audio/4.mp3")
+        assertTrue(
+            HsAiNarrationController.shouldSkipOverflowedDueCue(
+                dueCues = listOf(0 to c1, 1 to c2, 2 to c3, 3 to c4),
+                cue = c1,
+                effectiveSec = 16.5,
+                isCachedReady = { true },
+            ),
+        )
+        assertEquals(8.5, HsAiNarrationController.MAX_DRIFT_SEC, 0.001)
+    }
+
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

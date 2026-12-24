@@ -84,6 +84,7 @@ data class HsAiVoiceOption(
         "piper_onnx" -> "Piper"
         "zerotts_onnx" -> "ZeroTTS"
         "donglao_onnx" -> "DongLao"
+        "bambu_onnx" -> "Bambu"
         "vieneu_turbo_d3" -> "VieNeu d3"
         "vieneu_onnx", "vieneu_turbo_int8" -> "VieNeu"
         "local_gpu_f5" -> "Clone"

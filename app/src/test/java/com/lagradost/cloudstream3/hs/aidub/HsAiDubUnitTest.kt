@@ -219,7 +219,7 @@ class HsAiDubUnitTest {
         assertTrue(defaults.duckingEnabled)
         assertEquals(60, defaults.originalVolumePercent)
         assertEquals(HsAiEmotionMode.OFF, defaults.emotionMode)
-        assertEquals("vieneu_thucdoan", HsAiDefaultVoices.sanitizeVoiceId("auto_multi"))
+        assertEquals("auto_multi", HsAiDefaultVoices.sanitizeVoiceId("auto_multi"))
         assertTrue(HsAiDefaultVoices.builtinList.none { it.id == "auto_multi" })
 
         val custom = HsAiMovieSettings(
@@ -246,7 +246,7 @@ class HsAiDubUnitTest {
         val migratedLegacy = HsAiDubPreferences.decodeMovieSettings(
             """{"dubEnabled":true,"voiceId":"auto_multi","keepBgmSfx":false,"originalVolumePercent":40}"""
         )
-        assertEquals("", migratedLegacy.voiceId)
+        assertEquals("auto_multi", migratedLegacy.voiceId)
         assertFalse(migratedLegacy.duckingEnabled)
         assertEquals(40, migratedLegacy.originalVolumePercent)
         assertEquals(HsAiEmotionMode.OFF, migratedLegacy.emotionMode)

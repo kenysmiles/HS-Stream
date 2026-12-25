@@ -1205,6 +1205,122 @@ class HsAiDubUnitTest {
         assertEquals(8.5, HsAiNarrationController.MAX_DRIFT_SEC, 0.001)
     }
 
+    @Test
+    fun cloudAiDubSettings_roundTripsAndSanitizesLocalFileMode() {
+        val local = HsAiMovieSettings(
+            dubEnabled = true,
+            subVisible = true,
+            duckingEnabled = false,
+            originalVolumePercent = 45,
+            neonText = false,
+            maskHardsubBox = true,
+            voiceId = "auto_multi",
+            multiMaleVoice = "cc_bv074",
+            multiFemaleVoice = "cc_bv421",
+            emotionMode = HsAiEmotionMode.MILD,
+            sourceMode = HsAiSourceMode.FILE,
+            ocrRegionMode = HsAiOcrRegionMode.HIGH,
+            customFileUri = "content://local/sub.srt",
+            customFileName = "sub.srt",
+            syncDelayMs = 250L,
+            updatedAtMs = 1_766_000_000_000L,
+        )
+        val encoded = HsAiDubSettingsRepository.encodeCloudPayload(local)
+        assertTrue(encoded.contains(""""src":"auto""""))
+        assertTrue(encoded.contains(""""explicit":true"""))
+        assertFalse(encoded.contains("content://local"))
+
+        val decoded = HsAiDubSettingsRepository.decodeCloudPayload(encoded)
+        assertTrue(decoded != null)
+        assertEquals(true, decoded!!.dubEnabled)
+        assertEquals(true, decoded.subVisible)
+        assertEquals(false, decoded.duckingEnabled)
+        assertEquals(45, decoded.originalVolumePercent)
+        assertEquals(false, decoded.neonText)
+        assertEquals(true, decoded.maskHardsubBox)
+        assertEquals("auto_multi", decoded.voiceId)
+        assertEquals("cc_bv074", decoded.multiMaleVoice)
+        assertEquals("cc_bv421", decoded.multiFemaleVoice)
+        assertEquals(HsAiEmotionMode.MILD, decoded.emotionMode)
+        assertEquals(HsAiSourceMode.AUTO, decoded.sourceMode)
+        assertEquals(HsAiOcrRegionMode.HIGH, decoded.ocrRegionMode)
+        assertEquals(250L, decoded.syncDelayMs)
+        assertEquals(1_766_000_000_000L, decoded.updatedAtMs)
+
+        // Newer cloud always wins; missing scoped local accepts cloud
+        val olderLocal = decoded.copy(updatedAtMs = 1_765_999_000_000L)
+        assertTrue(HsAiDubSettingsRepository.shouldApplyCloudSettings(decoded, olderLocal, hasScopedLocal = true))
+        val newerLocal = decoded.copy(updatedAtMs = 1_766_000_010_000L)
+        assertFalse(HsAiDubSettingsRepository.shouldApplyCloudSettings(decoded, newerLocal, hasScopedLocal = true))
+        assertTrue(HsAiDubSettingsRepository.shouldApplyCloudSettings(olderLocal, newerLocal, hasScopedLocal = false))
+
+        // Sibling fallback IDs match web convention
+        val fallbacks = HsAiDubSettingsRepository.buildFallbackMovieIds("builtin://hs-stream/kkphim|dau-la-dai-luc")
+        assertTrue(fallbacks.contains("builtin://hs-stream/nguonc|dau-la-dai-luc"))
+        assertTrue(fallbacks.contains("builtin://hs-stream/vsmov|dau-la-dai-luc"))
+        assertFalse(fallbacks.contains("builtin://hs-stream/kkphim|dau-la-dai-luc"))
+    }
+
+    @Test
+    fun projectorPlayback_capsAdaptiveSpeedAndUsesTimeWindowedAudioDedup() {
+        val c0 = HsAiSubtitleCue(
+            index = 1,
+            startSec = 10.0,
+            endSec = 11.2,
+            textVi = "Một câu thoại rất dài để kiểm tra giới hạn tốc độ đọc trên máy chiếu",
+            audioReady = true,
+            audioUrl = "/api/audio/same.mp3",
+            audioDurationSec = 4.2,
+        )
+        val c1 = HsAiSubtitleCue(
+            index = 2,
+            startSec = 11.3,
+            endSec = 12.2,
+            textVi = "Câu tiếp theo",
+            audioReady = true,
+            audioUrl = "/api/audio/next.mp3",
+            audioDurationSec = 1.5,
+        )
+        val cuesList = listOf(c0, c1)
+        val projectorSpeed = HsAiNarrationController.computeAdaptiveDubSpeed(
+            cues = cuesList,
+            cueIdx = 0,
+            cue = c0,
+            clipDurSec = 4.2,
+            currentVideoSec = 15.0,
+            backlogQueueSize = 6,
+            baseVideoSpeed = 1.0f,
+            lowResourceDevice = true,
+        )
+        assertTrue("Expected projector speed <= 1.42f, got $projectorSpeed", projectorSpeed <= 1.42f)
+
+        // Same audioUrl > 1.8s later is allowed (e.g. repeated short exclamation "Hả?")
+        val repeatedLater = HsAiSubtitleCue(
+            index = 3,
+            startSec = 20.0,
+            endSec = 20.8,
+            textVi = "Hả?",
+            audioReady = true,
+            audioUrl = "/api/audio/same.mp3",
+        )
+        assertTrue(
+            HsAiNarrationController.isDuplicateBackToBackCue(
+                cue = c0.copy(startSec = 12.0),
+                lastSpokenAudioUrl = "/api/audio/same.mp3",
+                lastSpokenNormText = "khác",
+                lastSpokenEndSec = 11.2,
+            ),
+        )
+        assertFalse(
+            HsAiNarrationController.isDuplicateBackToBackCue(
+                cue = repeatedLater,
+                lastSpokenAudioUrl = "/api/audio/same.mp3",
+                lastSpokenNormText = "câu trước khác",
+                lastSpokenEndSec = 11.2,
+            ),
+        )
+    }
+
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

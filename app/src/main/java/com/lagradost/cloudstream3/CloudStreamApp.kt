@@ -96,6 +96,7 @@ class CloudStreamApp : Application(), SingletonImageLoader.Factory {
         HsHistoryRepository.init(this)
         HsSkipSettingsRepository.init(this)
         HsBookmarkRepository.init(this)
+        com.lagradost.cloudstream3.hs.aidub.HsAiDubSettingsRepository.init(this)
     }
 
     override fun attachBaseContext(base: Context?) {

@@ -58,17 +58,35 @@ object HsAiDubPreferences {
         return getDefaultVoiceId(context)
     }
 
-    fun loadForMovie(context: Context, mediaId: String?): HsAiMovieSettings {
+    fun loadForMovie(context: Context, mediaId: String?, ownerScope: String? = null): HsAiMovieSettings {
         val cleanId = mediaId?.trim().orEmpty()
         if (cleanId.isEmpty()) return HsAiMovieSettings()
-        val raw = prefs(context).getString(KEY_MOVIE_PREFIX + cleanId, null) ?: return HsAiMovieSettings()
+        val p = prefs(context)
+        val scopedKey = scopedMovieKey(cleanId, ownerScope)
+        val raw = (if (scopedKey != null) p.getString(scopedKey, null) else null)
+            ?: p.getString(KEY_MOVIE_PREFIX + cleanId, null)
+            ?: return HsAiMovieSettings()
         return decodeMovieSettings(raw)
     }
 
-    fun saveForMovie(context: Context, mediaId: String?, settings: HsAiMovieSettings) {
+    fun hasScopedMovieSettings(context: Context, mediaId: String?, ownerScope: String?): Boolean {
+        val cleanId = mediaId?.trim().orEmpty()
+        if (cleanId.isEmpty()) return false
+        val scopedKey = scopedMovieKey(cleanId, ownerScope) ?: return false
+        return prefs(context).contains(scopedKey)
+    }
+
+    fun saveForMovie(context: Context, mediaId: String?, settings: HsAiMovieSettings, ownerScope: String? = null) {
         val cleanId = mediaId?.trim().orEmpty()
         if (cleanId.isEmpty()) return
-        prefs(context).edit().putString(KEY_MOVIE_PREFIX + cleanId, encodeMovieSettings(settings)).apply()
+        val key = scopedMovieKey(cleanId, ownerScope) ?: (KEY_MOVIE_PREFIX + cleanId)
+        prefs(context).edit().putString(key, encodeMovieSettings(settings)).apply()
+    }
+
+    private fun scopedMovieKey(cleanId: String, ownerScope: String?): String? {
+        val cleanOwner = ownerScope?.trim().orEmpty()
+        if (cleanOwner.isEmpty()) return null
+        return "${KEY_MOVIE_PREFIX}${cleanOwner}|$cleanId"
     }
 
     internal fun encodeMovieSettings(settings: HsAiMovieSettings): String =
@@ -89,6 +107,7 @@ object HsAiDubPreferences {
             .put("customFileUri", settings.customFileUri)
             .put("customFileName", settings.customFileName)
             .put("syncDelayMs", settings.syncDelayMs.coerceIn(-3000L, 3000L))
+            .put("updatedAtMs", settings.updatedAtMs.coerceAtLeast(0L))
             .toString()
 
     internal fun decodeMovieSettings(raw: String?): HsAiMovieSettings {
@@ -118,6 +137,7 @@ object HsAiDubPreferences {
             customFileUri = json.optString("customFileUri", ""),
             customFileName = json.optString("customFileName", ""),
             syncDelayMs = json.optLong("syncDelayMs", 0L).coerceIn(-3000L, 3000L),
+            updatedAtMs = json.optLong("updatedAtMs", 0L).coerceAtLeast(0L),
         )
     }
 

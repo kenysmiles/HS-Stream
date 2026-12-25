@@ -10,6 +10,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.lagradost.cloudstream3.R
+import com.lagradost.cloudstream3.hs.aidub.HsAiDubSettingsRepository
 import com.lagradost.cloudstream3.hs.bookmarks.HsBookmarkRepository
 import com.lagradost.cloudstream3.hs.history.HsHistoryRepository
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
@@ -148,6 +149,7 @@ object HsAuthManager {
         auth.signOut()
         HsHistoryRepository.onAccountChanged()
         HsBookmarkRepository.onAccountChanged()
+        HsAiDubSettingsRepository.onAccountChanged()
     }
 
     fun stopPairingWatch() {
@@ -162,6 +164,7 @@ object HsAuthManager {
         clearLinkedOwner()
         HsHistoryRepository.onAccountChanged()
         HsBookmarkRepository.onAccountChanged()
+        HsAiDubSettingsRepository.onAccountChanged()
     }
 
     fun createPairingCode(callback: (Result<String>) -> Unit) {
@@ -204,6 +207,7 @@ object HsAuthManager {
                     preferences().edit().putString(LINKED_OWNER, ownerUid).apply()
                     HsHistoryRepository.onAccountChanged()
                     HsBookmarkRepository.onAccountChanged()
+                    HsAiDubSettingsRepository.onAccountChanged()
                     callback(Result.success(ownerUid))
                     return@launch
                 }
@@ -315,6 +319,7 @@ object HsAuthManager {
         HsHistoryRepository.onAccountChanged()
         HsBookmarkRepository.onAccountChanged()
         HsSkipSettingsRepository.syncAccountSettings()
+        HsAiDubSettingsRepository.onAccountChanged()
     }
 
     private fun deviceLabel(): String? {

@@ -126,6 +126,7 @@ data class HsAiMovieSettings(
     val customFileUri: String = "",
     val customFileName: String = "",
     val syncDelayMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
 ) {
     val isActive: Boolean
         get() = dubEnabled || subVisible

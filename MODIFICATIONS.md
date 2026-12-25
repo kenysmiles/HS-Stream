@@ -2,6 +2,14 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.15
+
+- sửa triệt để tình trạng **mất câu, mất chữ liên tục khi bật Thuyết minh AI trên máy chiếu 32-bit (`app-stable-standard-armeabi-v7a-release`)**:
+  - bật lại bộ phát đôi ping-pong siêu nhẹ (`primaryPlayer` + `standbyPlayer`, tổng buffer audio `<= 256 KB`) kèm khóa `mediaId` / `playGeneration` trong `HsDubAudioPlayer` để loại bỏ hoàn toàn race callback `STATE_IDLE`/`STATE_ENDED` từ câu cũ làm ngắt/nhảy câu mới đang chuẩn bị;
+  - thêm `50ms` tail drain khi đổi player để không cắt chữ cuối trên Audio HAL độ trễ cao của máy chiếu;
+  - không còn gọi `MediaMetadataRetriever` đồng bộ trên Main Thread (cache/probe duration ở `Dispatchers.IO`), tăng tải audio song song trên máy chiếu từ `1` lên `2`, wake up phát/pre-stage ngay khi file tải xong, hạ tick về `80ms`, giới hạn tốc độ bắt kịp dịu hơn (`<= 1.42x`) để không nuốt chữ, và sửa chống lặp `audioUrl` theo cửa sổ thời gian (`<= 1.8s`).
+- thêm **đồng bộ cài đặt Thuyết minh AI theo tài khoản** (`HsAiDubSettingsRepository` dùng chung bảng Supabase `skip_settings` với `HS-Phim-Web` qua khóa `__hs_aidub_v1__|<movieId>`, hỗ trợ cả tài khoản đăng nhập Firebase lẫn TV/máy chiếu ghép mã 6 số, tự khớp phim trùng nguồn `kkphim`/`nguonc`/`vsmov`).
+
 ## 2.0.14
 
 - khắc phục triệt để tình trạng **thuyết minh AI bị mất chữ / mất vế câu** và **đang xem một lúc thì ngừng thuyết minh**:

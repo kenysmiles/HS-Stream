@@ -80,7 +80,7 @@ class HsAiNarrationController(
 
     private val appContext = context.applicationContext
     private val lowResourceDevice = HsDeviceProfile.isLowResourceDevice(appContext)
-    private val tickIntervalMs = if (lowResourceDevice) 160L else TICK_INTERVAL_MS
+    private val tickIntervalMs = TICK_INTERVAL_MS
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -313,7 +313,28 @@ class HsAiNarrationController(
             applyConfiguredOriginalVolume()
             return
         }
-        val loadedSettings = HsAiDubPreferences.loadForMovie(appContext, mediaId)
+        val loadedSettings = HsAiDubSettingsRepository.loadAndSync(appContext, mediaId) { cloudSettings ->
+            if (currentMediaId != mediaId || host.isSettingsDialogOpen()) return@loadAndSync
+            val cur = movieSettings
+            val changed = cloudSettings.dubEnabled != cur.dubEnabled ||
+                cloudSettings.subVisible != cur.subVisible ||
+                cloudSettings.voiceId != cur.voiceId ||
+                cloudSettings.multiMaleVoice != cur.multiMaleVoice ||
+                cloudSettings.multiFemaleVoice != cur.multiFemaleVoice ||
+                cloudSettings.emotionMode != cur.emotionMode ||
+                cloudSettings.sourceMode != cur.sourceMode ||
+                cloudSettings.ocrRegionMode != cur.ocrRegionMode ||
+                cloudSettings.duckingEnabled != cur.duckingEnabled ||
+                cloudSettings.originalVolumePercent != cur.originalVolumePercent ||
+                cloudSettings.neonText != cur.neonText ||
+                cloudSettings.maskHardsubBox != cur.maskHardsubBox ||
+                cloudSettings.syncDelayMs != cur.syncDelayMs
+            if (changed) {
+                updateSettings(cloudSettings, skipCloudPush = true)
+            } else if (cloudSettings.updatedAtMs > cur.updatedAtMs) {
+                movieSettings = cur.copy(updatedAtMs = cloudSettings.updatedAtMs)
+            }
+        }
         val expectedPrewarmVoice = HsAiDubPreferences.effectiveVoiceId(appContext, loadedSettings)
         val candEp = prewarmCandidate?.episode
         val matchesPrewarmEpisode = prewarmSession != null && (
@@ -384,41 +405,55 @@ class HsAiNarrationController(
         }
     }
 
-    fun updateSettings(newSettings: HsAiMovieSettings, restartSession: Boolean = false, forceRefresh: Boolean = false) {
+    fun updateSettings(
+        newSettings: HsAiMovieSettings,
+        restartSession: Boolean = false,
+        forceRefresh: Boolean = false,
+        skipCloudPush: Boolean = false,
+    ) {
         val prev = movieSettings
-        movieSettings = newSettings
-        if (currentMediaId.isNotBlank()) {
-            HsAiDubPreferences.saveForMovie(appContext, currentMediaId, newSettings)
+        val stampedSettings = if (skipCloudPush) {
+            newSettings
+        } else {
+            newSettings.copy(updatedAtMs = System.currentTimeMillis())
         }
-        overlayView?.applyStyle(newSettings.neonText, newSettings.maskHardsubBox)
-        host.onActiveStateChanged(newSettings.isActive)
+        movieSettings = stampedSettings
+        if (currentMediaId.isNotBlank()) {
+            if (skipCloudPush) {
+                HsAiDubPreferences.saveForMovie(appContext, currentMediaId, stampedSettings)
+            } else {
+                HsAiDubSettingsRepository.save(appContext, currentMediaId, stampedSettings)
+            }
+        }
+        overlayView?.applyStyle(stampedSettings.neonText, stampedSettings.maskHardsubBox)
+        host.onActiveStateChanged(stampedSettings.isActive)
 
-        if (!newSettings.isActive) {
+        if (!stampedSettings.isActive) {
             stopSession(clearStatus = true)
             return
         }
 
-        if (!newSettings.dubEnabled) {
+        if (!stampedSettings.dubEnabled) {
             dubAudioPlayer.stop(clearActiveCue = true)
             resumeHostIfPausedByBuffer()
         }
         applyConfiguredOriginalVolume()
 
-        if (!newSettings.subVisible) {
+        if (!stampedSettings.subVisible) {
             overlayView?.setSubtitleText("")
         }
 
-        val voiceOrEmotionChanged = prev.voiceId != newSettings.voiceId ||
-            prev.emotionMode != newSettings.emotionMode ||
-            (newSettings.voiceId.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true) && (
-                prev.multiMaleVoice != newSettings.multiMaleVoice ||
-                    prev.multiFemaleVoice != newSettings.multiFemaleVoice
+        val voiceOrEmotionChanged = prev.voiceId != stampedSettings.voiceId ||
+            prev.emotionMode != stampedSettings.emotionMode ||
+            (stampedSettings.voiceId.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true) && (
+                prev.multiMaleVoice != stampedSettings.multiMaleVoice ||
+                    prev.multiFemaleVoice != stampedSettings.multiFemaleVoice
                 ))
-        val ocrRegionChanged = prev.ocrRegionMode != newSettings.ocrRegionMode
-        val sourceChanged = prev.sourceMode != newSettings.sourceMode ||
-            prev.selectedTrackUrl != newSettings.selectedTrackUrl ||
-            prev.customFileUri != newSettings.customFileUri
-        val becameActive = !prev.isActive && newSettings.isActive
+        val ocrRegionChanged = prev.ocrRegionMode != stampedSettings.ocrRegionMode
+        val sourceChanged = prev.sourceMode != stampedSettings.sourceMode ||
+            prev.selectedTrackUrl != stampedSettings.selectedTrackUrl ||
+            prev.customFileUri != stampedSettings.customFileUri
+        val becameActive = !prev.isActive && stampedSettings.isActive
 
         if (becameActive || restartSession || forceRefresh || sourceChanged) {
             startOrRestartSession(forceRefresh = forceRefresh)
@@ -933,6 +968,9 @@ class HsAiNarrationController(
                         if (movieSettings.dubEnabled && !cue.inlineAudioBase64.isNullOrBlank() && !cue.audioUrl.isNullOrBlank()) {
                             val saved = HsAiDubApiClient.saveInlineAudioToCache(appContext, serverUrl, cue.audioUrl, cue.inlineAudioBase64)
                             if (saved != null) {
+                                if (cue.audioDurationSec > 0.05) {
+                                    dubAudioPlayer.rememberAudioDurationSec(saved, cue.audioDurationSec)
+                                }
                                 audioFilesByKey[audioCacheKey(cue)] = saved
                             }
                             cue.copy(inlineAudioBase64 = null)
@@ -1277,7 +1315,7 @@ class HsAiNarrationController(
 
     private fun pumpAudioPrefetchQueue(targetGen: Int, targetVoiceEpoch: Int) {
         if (!movieSettings.dubEnabled || !movieSettings.isActive || targetGen != generation || targetVoiceEpoch != voiceEpoch) return
-        val maxConcurrent = if (lowResourceDevice) 1 else MAX_CONCURRENT_AUDIO_DOWNLOADS
+        val maxConcurrent = if (lowResourceDevice) 2 else MAX_CONCURRENT_AUDIO_DOWNLOADS
         val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
         val expectedVoice = effectiveVoiceId()
         val expectedEmotion = movieSettings.emotionMode.wireValue
@@ -1329,15 +1367,29 @@ class HsAiNarrationController(
                         expectedEmotion == movieSettings.emotionMode.wireValue
                     ) {
                         audioFetchFailCounts.remove(key)
-                        if (!lowResourceDevice && cue.audioDurationSec <= 0.05) {
+                        if (cue.audioDurationSec > 0.05) {
+                            dubAudioPlayer.rememberAudioDurationSec(file, cue.audioDurationSec)
+                        } else {
                             withContext(Dispatchers.IO) {
                                 dubAudioPlayer.probeAudioDurationSec(file)
                             }
                         }
                         audioFilesByKey[key] = file
                         mainHandler.post {
-                            if (isActive && targetGen == generation && (isPausedByBuffer || wantsAutoResumeWhenReady)) {
+                            if (!isActive || targetGen != generation) return@post
+                            if (!dubAudioPlayer.isSpeaking() || isPausedByBuffer || wantsAutoResumeWhenReady) {
                                 onPlaybackTick()
+                            } else {
+                                val nowSec = currentCuePositionSec() - (movieSettings.syncDelayMs / 1000.0)
+                                val nextReady = cues.firstOrNull { c ->
+                                    !c.silentCue &&
+                                        !playedCueKeys.contains(cueIdentityKey(c)) &&
+                                        c.endSec > nowSec - 0.3 &&
+                                        getValidCachedAudioFile(audioCacheKey(c)) != null
+                                }
+                                if (nextReady != null) {
+                                    dubAudioPlayer.preloadNextCue(getValidCachedAudioFile(audioCacheKey(nextReady)))
+                                }
                             }
                         }
                     } else if (file == null &&
@@ -1412,8 +1464,8 @@ class HsAiNarrationController(
     private fun prefetchUpcomingAudio(incoming: List<HsAiSubtitleCue>, currentSec: Double, targetGen: Int) {
         val expectedVoice = effectiveVoiceId()
         val targetVoiceEpoch = voiceEpoch
-        val windowSec = if (lowResourceDevice) 45.0 else MAX_PREFETCH_WINDOW_SEC
-        val maxCues = if (lowResourceDevice) 8 else MAX_PREFETCH_CUES
+        val windowSec = if (lowResourceDevice) 60.0 else MAX_PREFETCH_WINDOW_SEC
+        val maxCues = if (lowResourceDevice) 14 else MAX_PREFETCH_CUES
         val upcoming = incoming
             .filter {
                 it.endSec > currentSec - 0.5 &&
@@ -1442,12 +1494,12 @@ class HsAiNarrationController(
     }
 
     private fun computeCueTriggerStart(cue: HsAiSubtitleCue, cueIdx: Int, audioFile: File?): Double {
-        val probed = if (cue.audioDurationSec <= 0.05 && audioFile != null) {
-            dubAudioPlayer.probeAudioDurationSec(audioFile)
+        val cachedDur = if (cue.audioDurationSec <= 0.05 && audioFile != null) {
+            dubAudioPlayer.getCachedAudioDurationSec(audioFile)
         } else {
             0.0
         }
-        return computeCueTriggerStart(cues, cueIdx, cue, probed)
+        return computeCueTriggerStart(cues, cueIdx, cue, cachedDur)
     }
 
     fun onHostSeeked() {
@@ -1568,6 +1620,7 @@ class HsAiNarrationController(
             isCurrentlyHolding = isPausedByBuffer || wantsAutoResumeWhenReady,
             playedCueKeys = playedCueKeys,
             totalDurationSec = resolveTotalDurationSec(),
+            imminentWindowSec = if (lowResourceDevice) 2.4 else HOLD_ENTER_IMMINENT_SEC,
         )
 
         if (host.isSettingsDialogOpen()) {
@@ -1730,7 +1783,7 @@ class HsAiNarrationController(
             val clipDur = if (cue.audioDurationSec > 0.05) {
                 cue.audioDurationSec
             } else {
-                dubAudioPlayer.probeAudioDurationSec(cachedFile)
+                dubAudioPlayer.getCachedAudioDurationSec(cachedFile)
             }
             val targetSpeed = computeAdaptiveDubSpeed(
                 cues = cues,
@@ -1740,6 +1793,7 @@ class HsAiNarrationController(
                 currentVideoSec = effectiveSec,
                 backlogQueueSize = backlogQueueSize,
                 baseVideoSpeed = host.playbackSpeed(),
+                lowResourceDevice = lowResourceDevice,
             )
             val started = dubAudioPlayer.playCue(
                 file = cachedFile,
@@ -1757,11 +1811,9 @@ class HsAiNarrationController(
             lastSpokenAudioUrl = cue.audioUrl
             lastSpokenNormText = normalizeSubtitleForDedup(cue.textVi)
             lastSpokenEndSec = cue.endSec
-            if (!lowResourceDevice) {
-                val nextCue = cues.getOrNull(idx + 1)
-                val nextFile = nextCue?.let { getValidCachedAudioFile(audioCacheKey(it)) }
-                dubAudioPlayer.preloadNextCue(nextFile)
-            }
+            val nextCue = cues.getOrNull(idx + 1)
+            val nextFile = nextCue?.let { getValidCachedAudioFile(audioCacheKey(it)) }
+            dubAudioPlayer.preloadNextCue(nextFile)
             break
         }
     }
@@ -1785,6 +1837,7 @@ class HsAiNarrationController(
             isCurrentlyHolding = isPausedByBuffer || wantsAutoResumeWhenReady,
             playedCueKeys = playedCueKeys,
             totalDurationSec = resolveTotalDurationSec(),
+            imminentWindowSec = if (lowResourceDevice) 2.4 else HOLD_ENTER_IMMINENT_SEC,
         )
     }
 
@@ -2852,6 +2905,7 @@ class HsAiNarrationController(
             currentVideoSec: Double,
             backlogQueueSize: Int = 0,
             baseVideoSpeed: Float = 1.0f,
+            lowResourceDevice: Boolean = false,
         ): Float {
             val nextCue = if (cueIdx + 1 < cues.size) cues[cueIdx + 1] else null
             val slotEnd = nextCue?.let { maxOf(cue.endSec, it.startSec - MIN_TURN_GAP_SEC) }
@@ -2907,10 +2961,11 @@ class HsAiNarrationController(
             val recRate = cue.recommendedRate.takeIf { it.isFinite() && it > 1.0f } ?: 1.0f
             val hasRecFloor = recRate > 1.0f && backlogDelay < 1.2
 
+            val calmBacklogThreshold = if (lowResourceDevice) 0.95 else 0.8
             val relRate: Double = if (
                 audioDuration <= effectiveSlot + 0.12 &&
                 chainRate <= 1.04 &&
-                backlogDelay < 0.8 &&
+                backlogDelay < calmBacklogThreshold &&
                 backlogQueueSize < 2 &&
                 !hasRecFloor
             ) {
@@ -2918,7 +2973,7 @@ class HsAiNarrationController(
             } else {
                 var cap: Double
                 var desired: Double
-                if (backlogDelay < 0.8 && backlogQueueSize < 2) {
+                if (backlogDelay < calmBacklogThreshold && backlogQueueSize < 2) {
                     if (hasTightNext && (audioDuration > effectiveSlot + 0.05 || chainRate > 1.04)) {
                         cap = 1.42
                         desired = maxOf(audioDuration / effectiveSlot, chainRate)
@@ -2940,9 +2995,13 @@ class HsAiNarrationController(
                     cap = maxOf(cap, minOf(1.58, recRate.toDouble()))
                     desired = maxOf(desired, recRate.toDouble())
                 }
+                if (lowResourceDevice) {
+                    cap = minOf(cap, 1.42)
+                }
                 minOf(cap, maxOf(1.0, desired))
             }
-            return (relRate.toFloat() * baseVideoSpeed.coerceIn(0.75f, 1.6f)).coerceIn(0.8f, 1.75f)
+            val maxSpeed = if (lowResourceDevice) 1.42f else 1.75f
+            return (relRate.toFloat() * baseVideoSpeed.coerceIn(0.75f, 1.6f)).coerceIn(0.8f, maxSpeed)
         }
 
         internal fun shouldTreatAsSeekJump(
@@ -3031,6 +3090,7 @@ class HsAiNarrationController(
             isCurrentlyHolding: Boolean = true,
             playedCueKeys: Set<String> = emptySet(),
             totalDurationSec: Double = 0.0,
+            imminentWindowSec: Double = HOLD_ENTER_IMMINENT_SEC,
         ): Boolean {
             if ((!dubEnabled && !subVisible) || (!hasSession && !isConnecting) || isComplete) return false
             if (isConnecting || !hasSession || isAwaitingSeek) return true
@@ -3085,7 +3145,7 @@ class HsAiNarrationController(
 
             val imminentMissing = cues.any {
                 it.endSec > effectiveSec + 0.05 &&
-                    it.startSec <= effectiveSec + HOLD_ENTER_IMMINENT_SEC &&
+                    it.startSec <= effectiveSec + imminentWindowSec &&
                     !it.silentCue &&
                     !playedCueKeys.contains(companionCueIdentityKey(it)) &&
                     !isPlayable(it)
@@ -3161,7 +3221,7 @@ class HsAiNarrationController(
             lastSpokenNormText: String,
             lastSpokenEndSec: Double,
         ): Boolean {
-            if (!cue.audioUrl.isNullOrBlank() && cue.audioUrl == lastSpokenAudioUrl) {
+            if (!cue.audioUrl.isNullOrBlank() && cue.audioUrl == lastSpokenAudioUrl && cue.startSec <= lastSpokenEndSec + 1.8) {
                 return true
             }
             val norm = normalizeSubtitleForDedup(cue.textVi)

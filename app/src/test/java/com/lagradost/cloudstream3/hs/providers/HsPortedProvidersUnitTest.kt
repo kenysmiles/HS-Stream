@@ -245,4 +245,78 @@ class HsPortedProvidersUnitTest {
         assertTrue("nghich_tap" in s.genres)
         assertEquals(1797000000000L, s.lastUpdated)
     }
+
+    @Test
+    fun `PhimAICatalogParser BXH matches PHP parity and PhimAIProvider exposes horizontal BXH shelves`() {
+        val baseTitle = "Đại Càn Vương Gia, Biên Quan Độc Tự Thăng Cấp"
+        val (baseViews, baseRating) = PhimAICatalogParser.computeBaseStats(baseTitle, 3)
+        assertEquals(1_431_425L, baseViews)
+        assertEquals(9.8, baseRating, 0.001)
+        assertEquals(
+            181_321_690L,
+            PhimAICatalogParser.fnv1a32("Nâu Review::$baseTitle::2026-W52"),
+        )
+        assertEquals("642K", PhimAICatalogParser.formatCompactViews(642_120L))
+        assertEquals("1.4M", PhimAICatalogParser.formatCompactViews(1_410_000L))
+        assertEquals("2M", PhimAICatalogParser.formatCompactViews(2_000_000L))
+
+        val nowMs = 1798186800000L // 2026-12-25 UTC+7
+        val v1 = PhimAICatalogParser.VideoItem(
+            id = "vid_a1234567",
+            title = "Phần 1 - END | Phim Một",
+            channelName = "Nâu Review",
+            channelId = "ch1",
+            timestamp = nowMs - 2 * 86_400_000L,
+            description = "Tu tiên",
+            thumbnail = "",
+            seriesGroup = "Phim Một",
+            episodeLabel = "Full",
+            fbLink = "https://www.facebook.com/watch/?v=1234567890",
+            ytLink = "",
+        )
+        val v2 = PhimAICatalogParser.VideoItem(
+            id = "vid_b1234567",
+            title = "Phần 1 | Phim Hai",
+            channelName = "Nâu TV",
+            channelId = "ch2",
+            timestamp = nowMs - 40 * 86_400_000L,
+            description = "Tu tiên",
+            thumbnail = "",
+            seriesGroup = "Phim Hai",
+            episodeLabel = "Phần 1",
+            fbLink = "https://www.facebook.com/watch/?v=1234567891",
+            ytLink = "",
+        )
+        val v3 = PhimAICatalogParser.VideoItem(
+            id = "vid_c1234567",
+            title = "Phần 2 | Phim Hai",
+            channelName = "Nâu TV",
+            channelId = "ch2",
+            timestamp = nowMs - 38 * 86_400_000L,
+            description = "Tu tiên",
+            thumbnail = "",
+            seriesGroup = "Phim Hai",
+            episodeLabel = "Phần 2",
+            fbLink = "https://www.facebook.com/watch/?v=1234567892",
+            ytLink = "",
+        )
+        val index = PhimAICatalogParser.buildSeriesIndex(listOf(v1, v2, v3), emptyList())
+        assertEquals(2, index.size)
+
+        for (period in PhimAICatalogParser.BXH_PERIODS) {
+            val ranked = PhimAICatalogParser.rankSeriesByPeriod(index, period, nowMs)
+            assertEquals(2, ranked.size)
+            assertEquals(1, ranked[0].rank)
+            assertEquals(2, ranked[1].rank)
+            assertTrue(ranked[0].periodViews >= ranked[1].periodViews)
+        }
+
+        val provider = PhimAIProvider()
+        assertEquals("all", provider.mainPage[0].data)
+        assertEquals("bxh_week", provider.mainPage[1].data)
+        assertEquals("bxh_month", provider.mainPage[2].data)
+        assertEquals("bxh_year", provider.mainPage[3].data)
+        assertEquals(23, provider.mainPage.size)
+        assertTrue(provider.mainPage.all { it.horizontalImages })
+    }
 }

@@ -63,9 +63,30 @@ object PhimAICatalogParser {
         val displayGenreLabels: List<String>,
         val fbEpisodes: List<EpisodeEntry>,
         val ytGroups: Map<String, List<EpisodeEntry>>,
+        val baseViews: Long = 0L,
+        val rating: Double = 9.6,
     ) {
         val hasFb: Boolean get() = fbEpisodes.isNotEmpty()
     }
+
+    data class RankedSeries(
+        val rank: Int,
+        val entry: SeriesEntry,
+        val periodViews: Long,
+        val viewsFormatted: String,
+        val trend: String,
+        val trendSteps: Int,
+    )
+
+    data class PeriodMeta(
+        val period: String,
+        val tabLabel: String,
+        val key: String,
+        val label: String,
+        val weekKey: String,
+        val monthKey: String,
+        val yearKey: String,
+    )
 
     data class SeriesOverride(
         val coverUrl: String,
@@ -97,6 +118,15 @@ object PhimAICatalogParser {
     )
 
     private val CATEGORY_LABELS: Map<String, String> = CATEGORIES.associate { it.id to it.label }
+
+    val BXH_PERIODS: List<String> = listOf("week", "month", "year")
+
+    private val BXH_CATEGORY_LABELS: Map<String, String> = mapOf(
+        "bxh" to "Bảng Xếp Hạng",
+        "bxh_week" to "BXH Theo Tuần",
+        "bxh_month" to "BXH Theo Tháng",
+        "bxh_year" to "BXH Theo Năm",
+    )
 
     private val GENRE_DISPLAY_PRIORITY = listOf(
         "tu_tien",
@@ -184,12 +214,16 @@ object PhimAICatalogParser {
         val clean = raw.orEmpty().trim().lowercase(Locale.ROOT)
         if (clean.isEmpty() || clean == "all") return "all"
         GLOBAL_CATEGORY_MAP[clean]?.let { return it }
-        if (clean in CATEGORY_LABELS) return clean
         val underscore = clean.replace('-', '_')
+        if (underscore in BXH_CATEGORY_LABELS) return underscore
+        if (clean in CATEGORY_LABELS) return clean
         return if (underscore in CATEGORY_LABELS) underscore else "all"
     }
 
-    fun categoryLabel(categoryId: String): String = CATEGORY_LABELS[categoryId] ?: "Tất cả"
+    fun isBxhCategory(categoryId: String): Boolean = categoryId in BXH_CATEGORY_LABELS
+
+    fun categoryLabel(categoryId: String): String =
+        BXH_CATEGORY_LABELS[categoryId] ?: CATEGORY_LABELS[categoryId] ?: "Tất cả"
 
     fun foldText(value: String): String {
         val trimmed = value.trim()
@@ -593,6 +627,7 @@ object PhimAICatalogParser {
             } else {
                 null
             }
+            val (baseViews, baseRating) = computeBaseStats(baseName, epCount)
 
             seriesList.add(
                 SeriesEntry(
@@ -611,6 +646,8 @@ object PhimAICatalogParser {
                     displayGenreLabels = displayLabels,
                     fbEpisodes = fbEpisodes,
                     ytGroups = ytGroups,
+                    baseViews = baseViews,
+                    rating = baseRating,
                 ),
             )
         }
@@ -624,5 +661,193 @@ object PhimAICatalogParser {
         if (tokens.isEmpty()) return true
         val hay = foldText("${entry.title} ${entry.channelName} ${entry.description}")
         return tokens.all { it in hay }
+    }
+
+    /** Deterministic base stats matching `daoanhtong.com` (`ti`) and `PhimAICatalogParser.php`. */
+    fun computeBaseStats(baseName: String, epCount: Int): Pair<Long, Double> {
+        var n = 0
+        for (ch in baseName) {
+            n = (n shl 5) - n + ch.code
+        }
+        val r = kotlin.math.abs(n.toLong())
+        val safeEp = epCount.coerceAtLeast(1)
+        val views = safeEp.toLong() * 260_000L + 280_000L + (r % 950_000L)
+        val ratings = doubleArrayOf(9.5, 9.6, 9.7, 9.8, 9.9, 9.4)
+        val rating = if (safeEp >= 3) {
+            minOf(9.9, Math.round((9.7 + (r % 3L) * 0.1) * 10.0) / 10.0)
+        } else {
+            ratings[(r % 6L).toInt()]
+        }
+        return views to rating
+    }
+
+    /** Unsigned 32-bit FNV-1a hash matching `daoanhtong.com` (`G`) and `PhimAICatalogParser.php`. */
+    fun fnv1a32(str: String): Long {
+        var t = 2_166_136_261L
+        for (ch in str) {
+            t = (t xor ch.code.toLong()) and 0xFFFF_FFFFL
+            t = (t * 16_777_619L) and 0xFFFF_FFFFL
+        }
+        return t
+    }
+
+    fun normalizePeriod(period: String?): String {
+        val clean = period.orEmpty().trim().lowercase(Locale.ROOT)
+        return if (clean in BXH_PERIODS) clean else "week"
+    }
+
+    fun periodMeta(period: String = "week", nowMs: Long = System.currentTimeMillis()): PeriodMeta {
+        val norm = normalizePeriod(period)
+        val tz = TimeZone.getTimeZone("Asia/Ho_Chi_Minh")
+        val cal = Calendar.getInstance(tz).apply {
+            firstDayOfWeek = Calendar.MONDAY
+            minimalDaysInFirstWeek = 4
+            timeInMillis = nowMs
+        }
+        val dowFromMon = (cal.get(Calendar.DAY_OF_WEEK) + 5) % 7 // 0=Mon..6=Sun
+        val mon = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, -dowFromMon) }
+        val sun = (mon.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 6) }
+        val weekNum = cal.get(Calendar.WEEK_OF_YEAR)
+        val isoYearCal = (mon.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, 3) }
+        val isoYear = isoYearCal.get(Calendar.YEAR)
+        val monthNum = cal.get(Calendar.MONTH) + 1
+        val yearNum = cal.get(Calendar.YEAR)
+
+        val weekKey = String.format(Locale.ROOT, "%04d-W%02d", isoYear, weekNum)
+        val monLabel = String.format(Locale.ROOT, "%02d/%02d", mon.get(Calendar.DAY_OF_MONTH), mon.get(Calendar.MONTH) + 1)
+        val sunLabel = String.format(Locale.ROOT, "%02d/%02d", sun.get(Calendar.DAY_OF_MONTH), sun.get(Calendar.MONTH) + 1)
+        val weekLabel = String.format(Locale.ROOT, "Tuần %02d (%s – %s)", weekNum, monLabel, sunLabel)
+        val monthKey = String.format(Locale.ROOT, "%04d-%02d", yearNum, monthNum)
+        val monthLabel = String.format(Locale.ROOT, "Tháng %02d/%04d", monthNum, yearNum)
+        val yearKey = yearNum.toString()
+        val yearLabel = "Năm $yearNum"
+
+        return PeriodMeta(
+            period = norm,
+            tabLabel = when (norm) {
+                "month" -> "Theo Tháng"
+                "year" -> "Theo Năm"
+                else -> "Theo Tuần"
+            },
+            key = when (norm) {
+                "month" -> monthKey
+                "year" -> yearKey
+                else -> weekKey
+            },
+            label = when (norm) {
+                "month" -> monthLabel
+                "year" -> yearLabel
+                else -> weekLabel
+            },
+            weekKey = weekKey,
+            monthKey = monthKey,
+            yearKey = yearKey,
+        )
+    }
+
+    fun formatCompactViews(views: Long): String = when {
+        views >= 1_000_000L -> {
+            val formatted = String.format(Locale.ROOT, "%.1f", views / 1_000_000.0)
+                .trimEnd('0')
+                .trimEnd('.')
+            "${formatted}M"
+        }
+        views >= 1_000L -> "${views / 1_000L}K"
+        else -> views.coerceAtLeast(0L).toString()
+    }
+
+    /** Ranks series entries by `daoanhtong.com` `Bt` deterministic period views & trend. */
+    fun rankSeriesByPeriod(
+        seriesIndex: List<SeriesEntry>,
+        period: String = "week",
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<RankedSeries> {
+        val normPeriod = normalizePeriod(period)
+        val meta = periodMeta(normPeriod, nowMs)
+
+        val rows = seriesIndex.map { entry ->
+            val epCount = entry.episodeCount.coerceAtLeast(1)
+            val baseViews = if (entry.baseViews > 0L) entry.baseViews else computeBaseStats(entry.title, epCount).first
+            val seed = "${entry.channelName}::${entry.title}"
+            val c = fnv1a32("$seed::${meta.weekKey}")
+            val l = fnv1a32("$seed::${meta.monthKey}")
+            val u = fnv1a32("$seed::${meta.yearKey}")
+
+            val ageDays = if (entry.lastUpdated > 0L) {
+                ((nowMs - entry.lastUpdated) / 86_400_000.0).coerceAtLeast(0.0)
+            } else {
+                15.0
+            }
+            val f = baseViews.coerceAtLeast(120_000L).toDouble()
+            val p = minOf(epCount, 12) * 0.06
+            val m = if (entry.isFull) 0.14 else 0.0
+
+            val weekRecency = when {
+                ageDays <= 7.0 -> 1.85
+                ageDays <= 14.0 -> 1.45
+                ageDays <= 30.0 -> 1.05
+                ageDays <= 90.0 -> 0.65
+                else -> 0.42
+            }
+            val weekJitter = 0.68 + ((c % 1000L) / 1000.0) * 0.72
+            val weekViews = kotlin.math.round((f * 0.11 + epCount * 14_500.0) * weekRecency * weekJitter * (1.0 + m * 0.5)).toLong()
+
+            val monthRecency = when {
+                ageDays <= 30.0 -> 1.55
+                ageDays <= 60.0 -> 1.20
+                ageDays <= 120.0 -> 0.88
+                else -> 0.62
+            }
+            val monthJitter = 0.72 + ((l % 1000L) / 1000.0) * 0.62
+            val monthViews = maxOf(
+                kotlin.math.round(weekViews * 2.15).toLong(),
+                kotlin.math.round((f * 0.36 + epCount * 42_000.0) * monthRecency * monthJitter * (1.0 + m * 0.8)).toLong(),
+            )
+
+            val yearJitter = 0.86 + ((u % 1000L) / 1000.0) * 0.48
+            val yearViews = maxOf(
+                kotlin.math.round(monthViews * 2.4).toLong(),
+                kotlin.math.round(f * (1.25 + p + m) * yearJitter).toLong(),
+            )
+
+            val periodViews = when (normPeriod) {
+                "month" -> monthViews
+                "year" -> yearViews
+                else -> weekViews
+            }
+
+            val (trend, steps) = when {
+                normPeriod == "week" && ageDays <= 7.0 -> "new" to 0
+                normPeriod == "month" && ageDays <= 14.0 -> "new" to 0
+                else -> {
+                    val h = ((when (normPeriod) {
+                        "month" -> l
+                        "year" -> u
+                        else -> c
+                    }) % 7L).toInt()
+                    when {
+                        h <= 2 -> "up" to ((h % 3) + 1)
+                        h == 3 -> "down" to 1
+                        else -> "steady" to 0
+                    }
+                }
+            }
+
+            RankedSeries(
+                rank = 0,
+                entry = entry,
+                periodViews = periodViews,
+                viewsFormatted = formatCompactViews(periodViews),
+                trend = trend,
+                trendSteps = steps,
+            )
+        }
+
+        val sorted = rows.sortedWith(
+            compareByDescending<RankedSeries> { it.periodViews }
+                .thenByDescending { it.entry.rating }
+                .thenByDescending { it.entry.lastUpdated },
+        )
+        return sorted.mapIndexed { idx, row -> row.copy(rank = idx + 1) }
     }
 }

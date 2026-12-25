@@ -53,9 +53,16 @@ class PhimAIProvider : MainAPI() {
     override val hasChromecastSupport = !BuildConfig.Q10_LITE
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Anime, TvType.Movie)
 
-    override val mainPage: List<MainPageData> = PhimAICatalogParser.CATEGORIES.map { cat ->
-        val label = if (cat.id == "all") "🌟 Tất cả • Mới cập nhật" else cat.chipLabel
-        MainPageData(label, cat.id, true)
+    override val mainPage: List<MainPageData> = buildList {
+        add(MainPageData("🌟 Tất cả • Mới cập nhật", "all", true))
+        add(MainPageData("🏆 BXH Theo Tuần", "bxh_week", true))
+        add(MainPageData("🏆 BXH Theo Tháng", "bxh_month", true))
+        add(MainPageData("🏆 BXH Theo Năm", "bxh_year", true))
+        for (cat in PhimAICatalogParser.CATEGORIES) {
+            if (cat.id != "all") {
+                add(MainPageData(cat.chipLabel, cat.id, true))
+            }
+        }
     }
 
     private data class ChannelInfo(val id: String, val name: String)
@@ -243,10 +250,11 @@ class PhimAIProvider : MainAPI() {
         result
     }
 
-    private fun PhimAICatalogParser.SeriesEntry.toSearchResponse(): SearchResponse {
+    private fun PhimAICatalogParser.SeriesEntry.toSearchResponse(rankPrefix: String? = null): SearchResponse {
         val originClean = mainUrl.trimEnd('/')
+        val displayTitle = if (rankPrefix.isNullOrBlank()) title else "$rankPrefix $title"
         return newTvSeriesSearchResponse(
-            name = title,
+            name = displayTitle,
             url = "$originClean/phimai/$slug",
             type = if (episodeCount > 1) TvType.TvSeries else TvType.Movie,
         ) {
@@ -258,8 +266,26 @@ class PhimAIProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val catId = PhimAICatalogParser.resolveCategorySlug(request.data)
         val index = getSeriesIndex()
-        val filtered = if (catId == "all") index else index.filter { catId in it.genres }
         val safePage = page.coerceAtLeast(1)
+
+        if (PhimAICatalogParser.isBxhCategory(catId)) {
+            val period = when (catId) {
+                "bxh_month" -> "month"
+                "bxh_year" -> "year"
+                else -> "week"
+            }
+            val ranked = PhimAICatalogParser.rankSeriesByPeriod(index, period)
+            val totalPages = ceil(ranked.size / PER_PAGE.toDouble()).toInt().coerceAtLeast(1)
+            val start = (safePage - 1) * PER_PAGE
+            val slice = if (start >= ranked.size) emptyList() else ranked.subList(start, minOf(start + PER_PAGE, ranked.size))
+            return newHomePageResponse(
+                data = request,
+                list = slice.map { r -> r.entry.toSearchResponse("#${r.rank}") },
+                hasNext = safePage < totalPages,
+            )
+        }
+
+        val filtered = if (catId == "all") index else index.filter { catId in it.genres }
         val totalPages = ceil(filtered.size / PER_PAGE.toDouble()).toInt().coerceAtLeast(1)
         val start = (safePage - 1) * PER_PAGE
         val slice = if (start >= filtered.size) emptyList() else filtered.subList(start, minOf(start + PER_PAGE, filtered.size))
@@ -448,7 +474,7 @@ class PhimAIProvider : MainAPI() {
 
     companion object {
         private const val TAG = "PhimAIProvider"
-        private const val PER_PAGE = 28
+        private const val PER_PAGE = 24
         private const val INDEX_TTL_MS = 5 * 60 * 1000L
         private const val OVERLAY_TTL_MS = 5 * 60 * 1000L
         private const val BASE_TTL_MS = 30 * 60 * 1000L

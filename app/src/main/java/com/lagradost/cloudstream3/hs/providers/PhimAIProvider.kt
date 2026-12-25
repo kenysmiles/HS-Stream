@@ -54,10 +54,10 @@ class PhimAIProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.TvSeries, TvType.Anime, TvType.Movie)
 
     override val mainPage: List<MainPageData> = buildList {
-        add(MainPageData("🌟 Tất cả • Mới cập nhật", "all", true))
-        add(MainPageData("🏆 BXH Theo Tuần", "bxh_week", true))
-        add(MainPageData("🏆 BXH Theo Tháng", "bxh_month", true))
-        add(MainPageData("🏆 BXH Theo Năm", "bxh_year", true))
+        add(MainPageData("Tất cả • Mới cập nhật", "all", true))
+        add(MainPageData("BXH Theo Tuần", "bxh_week", true))
+        add(MainPageData("BXH Theo Tháng", "bxh_month", true))
+        add(MainPageData("BXH Theo Năm", "bxh_year", true))
         for (cat in PhimAICatalogParser.CATEGORIES) {
             if (cat.id != "all") {
                 add(MainPageData(cat.chipLabel, cat.id, true))

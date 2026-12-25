@@ -90,6 +90,7 @@ class HsBuiltInProviderIdentityTest {
             },
         )
         assertEquals("YANHH3D", APIHolder.getApiFromNameNull("YANHH3D")?.name)
+        assertEquals("PHIM AI", APIHolder.getApiFromNameNull("PHIM AI")?.name)
         assertEquals("KKPHIM", APIHolder.getApiFromNameNull("KKPHIM")?.name)
         assertEquals("VSMOV", APIHolder.getApiFromNameNull("VSMOV")?.name)
         assertEquals("PHIMHDC", APIHolder.getApiFromNameNull("PHIMHDC")?.name)
@@ -149,6 +150,28 @@ class HsBuiltInProviderIdentityTest {
             HsBuiltInProviderIdentity.extractSettingsSlug(
                 HsBuiltInProviderIdentity.VSMOV,
                 "https://vsmov.com/phim/tien-nghich",
+            ),
+        )
+        assertEquals(
+            "builtin://hs-stream/phimai",
+            HsBuiltInProviderIdentity.providerId("PHIM AI"),
+        )
+        assertEquals(
+            "builtin://hs-stream/phimai",
+            HsBuiltInProviderIdentity.providerId("daoanhtong"),
+        )
+        assertEquals(
+            "PHIM AI",
+            HsBuiltInProviderIdentity.providerName(
+                providerIdentity = "",
+                url = "https://daoanhtong.com/phimai/dai-can-vuong-gia",
+            ),
+        )
+        assertEquals(
+            "dai-can-vuong-gia",
+            HsBuiltInProviderIdentity.extractSettingsSlug(
+                HsBuiltInProviderIdentity.PHIMAI,
+                "https://daoanhtong.com/phimai/dai-can-vuong-gia",
             ),
         )
     }

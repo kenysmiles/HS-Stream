@@ -184,4 +184,65 @@ class HsPortedProvidersUnitTest {
         assertNull(defVs.dubBadge)
         assertEquals("Vietsub", defVs.subBadge)
     }
+
+    @Test
+    fun `PhimAICatalogParser matches PHP slug parity, 20 categories, and live RSS merging`() {
+        assertEquals(20, PhimAICatalogParser.CATEGORIES.size)
+        assertEquals(
+            "dai-can-vuong-gia-bien-quan-doc-tu-thang-cap",
+            PhimAICatalogParser.slugFromBaseName("Đại Càn Vương Gia, Biên Quan Độc Tự Thăng Cấp"),
+        )
+        assertEquals(
+            "xuyen-khong-thanh-cuu-hoang-tu-bi-luu-day-ta-bien-dat-chet-giao-chau-thanh-de-do",
+            PhimAICatalogParser.slugFromBaseName("Xuyên Không Thành Cửu Hoàng Tử Bị Lưu Đày, Ta Biến Đất Chết Giao Châu Thành Đế Đô!"),
+        )
+        assertEquals(
+            "pham-nhan-tu-tien-bat-dau-tu-mot-con-chuot-xam-o-thanh-van-tong-va-hanh-trinh-nghich-thi-ecdfb5c",
+            PhimAICatalogParser.slugFromBaseName("Phàm Nhân Tu Tiên: Bắt Đầu Từ Một Con Chuột Xám Ở Thanh Vân Tông Và Hành Trình Nghịch Thiên Cải Mệnh Để Thành Tiên Đế"),
+        )
+
+        val base = listOf(
+            PhimAICatalogParser.VideoItem(
+                id = "custom_fb_naureview_1464514765637423",
+                title = "Phần 1 | Xuyên Không Tu Tiên Hệ Thống",
+                channelName = "Nâu Review",
+                channelId = "UCZEwVlZsAYVCcCpE_cWuBpA",
+                timestamp = 1796000000000L,
+                description = "Main tu tiên có hệ thống nghịch tập",
+                thumbnail = "/api/fb/thumbnail?videoId=1464514765637423",
+                seriesGroup = "Xuyên Không Tu Tiên Hệ Thống",
+                episodeLabel = "Phần 1",
+                fbLink = "https://www.facebook.com/watch/?v=1464514765637423",
+                ytLink = "",
+            ),
+        )
+        val rssOverlay = listOf(
+            PhimAICatalogParser.VideoItem(
+                id = "abc12345678",
+                title = "Phần 2 - END | Xuyên Không Tu Tiên Hệ Thống",
+                channelName = "Nâu TV",
+                channelId = "UCFn9cKlGGfXLJLbTutk3CxA",
+                timestamp = 1797000000000L,
+                description = "Tập cuối cực hay",
+                thumbnail = "",
+                seriesGroup = "Xuyên Không Tu Tiên Hệ Thống",
+                episodeLabel = "",
+                fbLink = "",
+                ytLink = "",
+            ),
+        )
+        val index = PhimAICatalogParser.buildSeriesIndex(base, rssOverlay)
+        assertEquals(1, index.size)
+        val s = index.first()
+        assertTrue(s.isFull)
+        assertTrue(s.hasFb)
+        assertEquals(1, s.fbEpisodes.size)
+        assertEquals(1, s.ytGroups.size)
+        assertTrue("full" in s.genres)
+        assertTrue("tu_tien" in s.genres)
+        assertTrue("xuyen_khong" in s.genres)
+        assertTrue("he_thong" in s.genres)
+        assertTrue("nghich_tap" in s.genres)
+        assertEquals(1797000000000L, s.lastUpdated)
+    }
 }

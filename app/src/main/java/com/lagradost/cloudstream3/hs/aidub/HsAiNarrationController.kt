@@ -2058,6 +2058,17 @@ class HsAiNarrationController(
                 )
             }
 
+            HsBuiltInProviderIdentity.PHIMAI -> {
+                val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
+                SessionIdentity(
+                    platform = "phimai",
+                    bvid = "pai_$safeSlug",
+                    cid = epId.ifBlank { "tap-$epNum" },
+                    page = epNum,
+                    title = title,
+                )
+            }
+
             HsBuiltInProviderIdentity.PHIMLONGTIENG -> {
                 val safeSlug = slug.ifBlank { shortHash(safeFallbackKey) }
                 SessionIdentity(

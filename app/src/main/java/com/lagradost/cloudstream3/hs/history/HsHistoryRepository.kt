@@ -627,6 +627,7 @@ object HsHistoryRepository {
         if (slug.isNotEmpty()) {
             return when (item.providerId) {
                 HsBuiltInProviderIdentity.YANHH3D,
+                HsBuiltInProviderIdentity.PHIMAI,
                 HsBuiltInProviderIdentity.PHIMHDC, -> slug.hashCode()
                 HsBuiltInProviderIdentity.PHIMLONGTIENG -> slug.replace("--", "").hashCode()
                 HsBuiltInProviderIdentity.KKPHIM,

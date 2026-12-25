@@ -30,6 +30,7 @@ internal object HsProviderSupport {
 object HsBuiltInProviderIdentity {
     private const val PREFIX = "builtin://hs-stream/"
     const val YANHH3D = "${PREFIX}yanhh3d"
+    const val PHIMAI = "${PREFIX}phimai"
     const val KKPHIM = "${PREFIX}kkphim"
     const val NGUONC = "${PREFIX}nguonc"
     const val VSMOV = "${PREFIX}vsmov"
@@ -39,6 +40,7 @@ object HsBuiltInProviderIdentity {
 
     private val providerIds = setOf(
         YANHH3D,
+        PHIMAI,
         KKPHIM,
         NGUONC,
         VSMOV,
@@ -49,6 +51,7 @@ object HsBuiltInProviderIdentity {
 
     fun providerId(providerName: String): String? = when (providerName.trim().lowercase()) {
         "yanhh3d", "yanhh3dprovider", YANHH3D -> YANHH3D
+        "phimai", "phim-ai", "phim ai", "phimaiprovider", "daoanhtong", PHIMAI -> PHIMAI
         "kkphim", "kkphimprovider", KKPHIM -> KKPHIM
         "nguonc", "nguoncprovider", NGUONC -> NGUONC
         "vsmov", "vsmovprovider", VSMOV -> VSMOV
@@ -66,6 +69,7 @@ object HsBuiltInProviderIdentity {
     fun providerName(providerIdentity: String?, url: String? = null): String? =
         when (providerId(providerIdentity.orEmpty())) {
             YANHH3D -> "YANHH3D"
+            PHIMAI -> "PHIM AI"
             KKPHIM -> "KKPHIM"
             NGUONC -> "NGUONC"
             VSMOV -> "VSMOV"
@@ -76,6 +80,7 @@ object HsBuiltInProviderIdentity {
                 val lowerUrl = url.orEmpty().lowercase()
                 when {
                     YanHH3DDomainResolver.matchesUrl(url) -> "YANHH3D"
+                    "daoanhtong" in lowerUrl -> "PHIM AI"
                     "vsmov" in lowerUrl -> "VSMOV"
                     "phimhdc" in lowerUrl -> "PHIMHDC"
                     "hhhtq" in lowerUrl || "hhtq" in lowerUrl -> "HHTQ"
@@ -148,6 +153,7 @@ object HsBuiltInProviders {
     private val providers by lazy {
         listOf(
             YanHH3DProvider(),
+            PhimAIProvider(),
             KKPhimProvider(),
             NguonCProvider(),
             VsMovProvider(),

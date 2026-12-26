@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.ui.player
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -34,9 +35,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import com.lagradost.cloudstream3.R
 import com.lagradost.cloudstream3.hs.providers.HsEmbedPlayback
@@ -112,19 +117,19 @@ class HsEmbedPlayerController(
     private var activeCustomViewCallback: WebChromeClient.CustomViewCallback? = null
 
     private var topBar: LinearLayout? = null
-    private var cornerMenuButton: TextView? = null
+    private var cornerMenuButton: ImageButton? = null
     private var floatingSkipButton: TextView? = null
     private var titleView: TextView? = null
-    private var backButton: TextView? = null
+    private var backButton: ImageButton? = null
     private var skipActionButton: TextView? = null
-    private var skipSettingsButton: TextView? = null
+    private var skipSettingsButton: ImageButton? = null
     private var serverButton: TextView? = null
-    private var episodesButton: TextView? = null
+    private var episodesButton: ImageButton? = null
     private var aiDubButton: TextView? = null
-    private var prevButton: TextView? = null
-    private var nextButton: TextView? = null
-    private var reloadButton: TextView? = null
-    private var hideBarButton: TextView? = null
+    private var prevButton: ImageButton? = null
+    private var nextButton: ImageButton? = null
+    private var reloadButton: ImageButton? = null
+    private var hideBarButton: ImageButton? = null
 
     private var currentEmbedUrl: String = ""
     private var currentReferer: String = ""
@@ -312,7 +317,10 @@ class HsEmbedPlayerController(
 
     fun updateAiDubActiveState(dubActive: Boolean) {
         aiDubActive = dubActive
-        aiDubButton?.text = if (dubActive) "AI: BẬT" else "AI Lồng tiếng"
+        aiDubButton?.let { btn ->
+            btn.text = if (dubActive) "AI • BẬT" else "AI"
+            styleAiDubButton(btn, dubActive)
+        }
         if (dubActive && isActive && isResumed) {
             scheduleNextPoll(AI_ACTIVE_POLL_INTERVAL_MS)
         }
@@ -750,23 +758,34 @@ class HsEmbedPlayerController(
             isVisible = false
         }
 
-        val createdCornerButton = createPillButton(ctx, "☰", focusable = false).apply {
+        val createdCornerButton = createIconButton(
+            ctx = ctx,
+            iconRes = R.drawable.ic_baseline_sort_24,
+            desc = "Hiện thanh điều khiển",
+            focusable = false,
+            sizeDp = 38,
+        ).apply {
             layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(ctx, 38),
+                dp(ctx, 38),
                 Gravity.TOP or Gravity.START,
             ).apply {
                 marginStart = dp(ctx, 12)
                 topMargin = dp(ctx, 12)
             }
-            alpha = 0.55f
+            alpha = 0.72f
             isVisible = false
             setOnClickListener {
                 setTopBarVisible(true, focusFirstButton = false)
             }
         }
 
-        val createdFloatingSkipButton = createPillButton(ctx, "Bỏ qua mở đầu", focusable = true).apply {
+        val createdFloatingSkipButton = createPillButton(
+            ctx = ctx,
+            label = "Bỏ qua mở đầu",
+            focusable = true,
+            iconRes = R.drawable.ic_baseline_fast_forward_24,
+        ).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -775,7 +794,7 @@ class HsEmbedPlayerController(
                 marginEnd = dp(ctx, 18)
                 bottomMargin = dp(ctx, 68)
             }
-            alpha = 0.9f
+            alpha = 0.92f
             isVisible = false
             setOnClickListener {
                 callbacks.onSkipOp()
@@ -786,6 +805,29 @@ class HsEmbedPlayerController(
         }
 
         val createdTopBar = buildTopBar(ctx)
+
+        ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
+            )
+            createdTopBar.setPadding(
+                dp(ctx, 12) + bars.left,
+                dp(ctx, 10) + bars.top,
+                dp(ctx, 12) + bars.right,
+                dp(ctx, 20),
+            )
+            (createdCornerButton.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.marginStart = dp(ctx, 12) + bars.left
+                lp.topMargin = dp(ctx, 12) + bars.top
+                createdCornerButton.layoutParams = lp
+            }
+            (createdFloatingSkipButton.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                lp.marginEnd = dp(ctx, 18) + bars.right
+                lp.bottomMargin = dp(ctx, 68) + bars.bottom
+                createdFloatingSkipButton.layoutParams = lp
+            }
+            insets
+        }
 
         container.removeAllViews()
         container.addView(createdWebView)
@@ -804,7 +846,7 @@ class HsEmbedPlayerController(
     private fun buildTopBar(ctx: Context): LinearLayout {
         val barBackground = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0xD8000000.toInt(), 0x88000000.toInt(), Color.TRANSPARENT),
+            intArrayOf(0xE6050811.toInt(), 0xA8050811.toInt(), Color.TRANSPARENT),
         )
 
         return LinearLayout(ctx).apply {
@@ -816,9 +858,13 @@ class HsEmbedPlayerController(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP,
             )
-            setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 18))
+            setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 20))
 
-            val backBtn = createPillButton(ctx, "← Quay lại").apply {
+            val backBtn = createIconButton(
+                ctx = ctx,
+                iconRes = R.drawable.ic_baseline_arrow_back_24,
+                desc = "Quay lại",
+            ).apply {
                 setOnClickListener { callbacks.onExit() }
             }
             val titleTxt = TextView(ctx).apply {
@@ -827,8 +873,9 @@ class HsEmbedPlayerController(
                     marginEnd = dp(ctx, 10)
                 }
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
                 setTypeface(typeface, Typeface.BOLD)
+                setShadowLayer(4f, 0f, 1.5f, 0xCC000000.toInt())
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
@@ -838,7 +885,11 @@ class HsEmbedPlayerController(
                 gravity = Gravity.CENTER_VERTICAL
             }
 
-            val skipBtn = createPillButton(ctx, skipActionLabel).apply {
+            val skipBtn = createPillButton(
+                ctx = ctx,
+                label = skipActionLabel,
+                iconRes = R.drawable.ic_baseline_fast_forward_24,
+            ).apply {
                 isVisible = false
                 setOnClickListener {
                     scheduleTopBarAutoHide()
@@ -849,13 +900,11 @@ class HsEmbedPlayerController(
                     callbacks.onConfigureSkipSettings()
                 }
             }
-            val skipCfgBtn = createPillButton(ctx, "Cài đặt bỏ qua").apply {
-                setOnClickListener {
-                    scheduleTopBarAutoHide()
-                    callbacks.onConfigureSkipSettings()
-                }
-            }
-            val srvBtn = createPillButton(ctx, "Máy chủ").apply {
+            val srvBtn = createPillButton(
+                ctx = ctx,
+                label = "Nguồn",
+                iconRes = R.drawable.ic_baseline_sort_24,
+            ).apply {
                 setOnClickListener {
                     scheduleTopBarAutoHide()
                     callbacks.onSelectMirror()
@@ -865,66 +914,82 @@ class HsEmbedPlayerController(
                     callbacks.onConfigureSkipSettings()
                 }
             }
-            val epsBtn = createPillButton(ctx, "Danh sách tập").apply {
-                setOnClickListener {
-                    scheduleTopBarAutoHide()
-                    callbacks.onSelectEpisode()
-                }
-            }
-            val aiBtn = createPillButton(ctx, "AI Lồng tiếng").apply {
-                val micIcon = ContextCompat.getDrawable(ctx, R.drawable.ic_hs_ai_dub_24)?.mutate()?.apply {
-                    setTint(Color.WHITE)
-                    val iconPx = dp(ctx, 16)
-                    setBounds(0, 0, iconPx, iconPx)
-                }
-                if (micIcon != null) {
-                    setCompoundDrawablesRelative(micIcon, null, null, null)
-                    compoundDrawablePadding = dp(ctx, 6)
-                }
+            val aiBtn = createPillButton(
+                ctx = ctx,
+                label = if (aiDubActive) "AI • BẬT" else "AI",
+                iconRes = R.drawable.ic_hs_ai_dub_24,
+            ).apply {
+                styleAiDubButton(this, aiDubActive)
                 setOnClickListener {
                     scheduleTopBarAutoHide()
                     callbacks.onOpenAiDubSettings()
                 }
             }
-            val prvBtn = createPillButton(ctx, "◀ Tập trước").apply {
+            val prvBtn = createIconButton(ctx, R.drawable.baseline_skip_previous_24, "Tập trước").apply {
                 setOnClickListener { callbacks.onPrevEpisode() }
             }
-            val nxtBtn = createPillButton(ctx, "Tập tiếp ▶").apply {
+            val nxtBtn = createIconButton(ctx, R.drawable.ic_baseline_skip_next_24, "Tập tiếp").apply {
                 setOnClickListener { callbacks.onNextEpisode() }
             }
-            val rldBtn = createPillButton(ctx, "Tải lại").apply {
+            val epsBtn = createIconButton(ctx, R.drawable.ic_baseline_playlist_play_24, "Danh sách tập").apply {
+                setOnClickListener {
+                    scheduleTopBarAutoHide()
+                    callbacks.onSelectEpisode()
+                }
+            }
+            val rldBtn = createIconButton(ctx, R.drawable.ic_refresh, "Tải lại").apply {
                 setOnClickListener {
                     scheduleTopBarAutoHide()
                     reloadCurrentEmbed()
                 }
             }
-            val clsBtn = createPillButton(ctx, "✕").apply {
+            val skipCfgBtn = createIconButton(ctx, R.drawable.ic_outline_settings_24, "Cài đặt bỏ qua").apply {
+                setOnClickListener {
+                    scheduleTopBarAutoHide()
+                    callbacks.onConfigureSkipSettings()
+                }
+            }
+            val clsBtn = createIconButton(ctx, R.drawable.ic_baseline_close_24, "Ẩn thanh điều khiển").apply {
                 setOnClickListener {
                     setTopBarVisible(false)
                 }
             }
 
-            listOf(skipBtn, skipCfgBtn, srvBtn, aiBtn, epsBtn, prvBtn, nxtBtn, rldBtn, clsBtn).forEach { btn ->
+            listOf<View>(skipBtn, aiBtn, srvBtn, prvBtn, nxtBtn, epsBtn, rldBtn, skipCfgBtn, clsBtn).forEach { btn ->
+                val isIcon = btn is ImageButton
                 actionsRow.addView(
                     btn,
                     LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        if (isIcon) dp(ctx, 36) else ViewGroup.LayoutParams.WRAP_CONTENT,
+                        dp(ctx, 36),
                     ).apply {
                         marginStart = dp(ctx, 6)
                     },
                 )
             }
 
-            val actionsScroll = HorizontalScrollView(ctx).apply {
+            // Cap actionsScroll width to 66% of parent so titleView ALWAYS retains readable width!
+            val actionsScroll = object : HorizontalScrollView(ctx) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    val parentW = (parent as? View)?.measuredWidth ?: 0
+                    val mode = MeasureSpec.getMode(widthMeasureSpec)
+                    val specW = if (parentW > 0 && mode != MeasureSpec.UNSPECIFIED) {
+                        val capW = (parentW * 0.66f).toInt().coerceAtLeast(dp(ctx, 180))
+                        MeasureSpec.makeMeasureSpec(minOf(MeasureSpec.getSize(widthMeasureSpec), capW), MeasureSpec.AT_MOST)
+                    } else {
+                        widthMeasureSpec
+                    }
+                    super.onMeasure(specW, heightMeasureSpec)
+                }
+            }.apply {
                 isHorizontalScrollBarEnabled = false
                 isFocusable = false
                 addView(actionsRow)
             }
 
-            addView(backBtn)
+            addView(backBtn, LinearLayout.LayoutParams(dp(ctx, 36), dp(ctx, 36)))
             addView(titleTxt)
-            addView(actionsScroll)
+            addView(actionsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
             backButton = backBtn
             titleView = titleTxt
@@ -958,7 +1023,22 @@ class HsEmbedPlayerController(
         }
         webView?.let { wv ->
             wv.stopLoading()
-            if (headers.isEmpty()) wv.loadUrl(currentEmbedUrl) else wv.loadUrl(currentEmbedUrl, headers)
+            if (HsEmbedPlayback.requiresIframeWrapper(currentEmbedUrl)) {
+                val baseOrigin = currentWrapperBaseOrigin.ifBlank {
+                    currentReferer.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}/" }
+                        ?: "https://www.baprangtv.com/"
+                }
+                currentWrapperBaseOrigin = baseOrigin
+                wv.loadDataWithBaseURL(
+                    baseOrigin,
+                    HsEmbedPlayback.buildIframeWrapperHtml(currentEmbedUrl),
+                    "text/html",
+                    "UTF-8",
+                    null,
+                )
+            } else {
+                if (headers.isEmpty()) wv.loadUrl(currentEmbedUrl) else wv.loadUrl(currentEmbedUrl, headers)
+            }
             wv.requestFocus()
         }
     }
@@ -1082,41 +1162,127 @@ class HsEmbedPlayerController(
         activeCustomViewCallback = null
     }
 
+    private fun createButtonBg(
+        ctx: Context,
+        cornerDp: Int,
+        normalColor: Int = 0xB8111827.toInt(),
+        pressedColor: Int = 0xE61E293B.toInt(),
+        focusedColor: Int = 0xFFFBBF24.toInt(),
+        normalStroke: Int = 0x30FFFFFF,
+    ): StateListDrawable {
+        val focusedBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, cornerDp).toFloat()
+            setColor(focusedColor)
+            setStroke(dp(ctx, 2), Color.WHITE)
+        }
+        val pressedBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, cornerDp).toFloat()
+            setColor(pressedColor)
+            setStroke(dp(ctx, 1), 0x88FBBF24.toInt())
+        }
+        val normalBg = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, cornerDp).toFloat()
+            setColor(normalColor)
+            setStroke(dp(ctx, 1), normalStroke)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focusedBg)
+            addState(intArrayOf(android.R.attr.state_pressed), pressedBg)
+            addState(intArrayOf(), normalBg)
+        }
+    }
+
+    private fun styleAiDubButton(btn: TextView, active: Boolean) {
+        val ctx = btn.context
+        if (active) {
+            btn.background = createButtonBg(
+                ctx = ctx,
+                cornerDp = 18,
+                normalColor = 0xD9FBBF24.toInt(),
+                pressedColor = 0xFFE5A910.toInt(),
+                focusedColor = Color.WHITE,
+                normalStroke = 0xFFFDE68A.toInt(),
+            )
+            val tint = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(0xFF0B0F19.toInt(), 0xFF0B0F19.toInt()),
+            )
+            btn.setTextColor(tint)
+            btn.compoundDrawableTintList = tint
+        } else {
+            btn.background = createButtonBg(ctx, cornerDp = 18)
+            val tint = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+                intArrayOf(0xFF0B0F19.toInt(), Color.WHITE),
+            )
+            btn.setTextColor(tint)
+            btn.compoundDrawableTintList = tint
+        }
+    }
+
+    private fun createIconButton(
+        ctx: Context,
+        iconRes: Int,
+        desc: String,
+        focusable: Boolean = true,
+        sizeDp: Int = 36,
+    ): ImageButton {
+        val tintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+            intArrayOf(0xFF0B0F19.toInt(), Color.WHITE),
+        )
+        return ImageButton(ctx).apply {
+            setImageResource(iconRes)
+            imageTintList = tintList
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val pad = dp(ctx, if (sizeDp >= 38) 9 else 8)
+            setPadding(pad, pad, pad, pad)
+            background = createButtonBg(ctx, cornerDp = sizeDp / 2)
+            contentDescription = desc
+            isClickable = true
+            isFocusable = focusable
+            isFocusableInTouchMode = false
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) scheduleTopBarAutoHide()
+            }
+        }
+    }
+
     private fun createPillButton(
         ctx: Context,
         label: String,
         focusable: Boolean = true,
+        iconRes: Int = 0,
     ): TextView {
-        val focusedBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, 18).toFloat()
-            setColor(0xEEFFFFFF.toInt())
-            setStroke(dp(ctx, 2), 0xFFFBBF24.toInt())
-        }
-        val normalBg = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, 18).toFloat()
-            setColor(0x991F2937.toInt())
-            setStroke(dp(ctx, 1), 0x55FFFFFF)
-        }
-        val bg = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), focusedBg)
-            addState(intArrayOf(android.R.attr.state_pressed), focusedBg)
-            addState(intArrayOf(), normalBg)
-        }
-
+        val tintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_focused), intArrayOf()),
+            intArrayOf(0xFF0B0F19.toInt(), Color.WHITE),
+        )
         return TextView(ctx).apply {
             text = label
-            background = bg
+            background = createButtonBg(ctx, cornerDp = 18)
+            gravity = Gravity.CENTER
             isClickable = true
             isFocusable = focusable
             isFocusableInTouchMode = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 12), dp(ctx, 7))
+            setTextColor(tintList)
+            if (iconRes != 0) {
+                val icon = ContextCompat.getDrawable(ctx, iconRes)?.mutate()
+                if (icon != null) {
+                    val iconPx = dp(ctx, 16)
+                    icon.setBounds(0, 0, iconPx, iconPx)
+                    setCompoundDrawablesRelative(icon, null, null, null)
+                    compoundDrawablePadding = dp(ctx, 5)
+                    compoundDrawableTintList = tintList
+                }
+            }
+            setPadding(dp(ctx, 11), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6))
             setOnFocusChangeListener { _, hasFocus ->
-                setTextColor(if (hasFocus) Color.BLACK else Color.WHITE)
                 if (hasFocus) scheduleTopBarAutoHide()
             }
         }

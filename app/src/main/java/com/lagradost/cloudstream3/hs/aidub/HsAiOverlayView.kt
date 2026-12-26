@@ -86,7 +86,7 @@ class HsAiOverlayView @JvmOverloads constructor(
                 LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL,
             ).apply {
-                topMargin = dp(if (isTv) 28 else 18)
+                topMargin = dp(if (isTv) 64 else 56)
             }
         }
 

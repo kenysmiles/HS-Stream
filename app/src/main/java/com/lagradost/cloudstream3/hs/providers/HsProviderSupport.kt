@@ -2,6 +2,7 @@ package com.lagradost.cloudstream3.hs.providers
 
 import com.lagradost.cloudstream3.APIHolder
 import com.lagradost.cloudstream3.MainAPI
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -80,7 +81,7 @@ object HsBuiltInProviderIdentity {
                 val lowerUrl = url.orEmpty().lowercase()
                 when {
                     YanHH3DDomainResolver.matchesUrl(url) -> "YANHH3D"
-                    "daoanhtong" in lowerUrl -> "PHIM AI"
+                    "daoanhtong" in lowerUrl || lowerUrl.startsWith("/phimai/") || "/phimai/" in lowerUrl -> "PHIM AI"
                     "vsmov" in lowerUrl -> "VSMOV"
                     "phimhdc" in lowerUrl -> "PHIMHDC"
                     "hhhtq" in lowerUrl || "hhtq" in lowerUrl -> "HHTQ"
@@ -99,6 +100,19 @@ object HsBuiltInProviderIdentity {
         if (cleanUrl.isEmpty()) return null
 
         return when (resolvedId) {
+            PHIMAI -> {
+                val parsed = cleanUrl.toHttpUrlOrNull()
+                    ?: "${PhimAICatalogParser.DEFAULT_ORIGIN}/${cleanUrl.trimStart('/')}".toHttpUrlOrNull()
+                val seriesQuery = parsed?.queryParameter("series")?.trim().orEmpty()
+                if (seriesQuery.isNotEmpty()) {
+                    PhimAICatalogParser.slugFromBaseName(seriesQuery).takeIf(String::isNotBlank)
+                } else {
+                    cleanUrl.substringBefore('?').substringBefore('#').trimEnd('/')
+                        .substringAfterLast('/')
+                        .takeIf { it.isNotBlank() && !it.contains('.') }
+                }
+            }
+
             PHIMLONGTIENG -> {
                 val slug = PhimLongTiengHtmlParser.slugFromUrl(cleanUrl)
                 when {
@@ -129,6 +143,16 @@ object HsBuiltInProviderIdentity {
         val resolvedId = providerId(providerIdOrName.orEmpty())
             ?: providerName(null, cleanUrl)?.let(::providerId)
         return when (resolvedId) {
+            PHIMAI -> {
+                val slug = extractSettingsSlug(PHIMAI, cleanUrl)
+                if (!slug.isNullOrBlank()) {
+                    "${PhimAICatalogParser.DEFAULT_ORIGIN.trimEnd('/')}/phimai/$slug"
+                } else if (cleanUrl.startsWith("/")) {
+                    "${PhimAICatalogParser.DEFAULT_ORIGIN.trimEnd('/')}$cleanUrl"
+                } else {
+                    cleanUrl
+                }
+            }
             YANHH3D -> {
                 val active = YanHH3DDomainResolver.activeOrigin() ?: YanHH3DDomainResolver.DEFAULT_DOMAIN
                 YanHH3DDomainResolver.rewriteToActiveDomain(cleanUrl, active)

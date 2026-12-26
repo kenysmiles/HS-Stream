@@ -1294,18 +1294,18 @@ class HsAiDubUnitTest {
         )
         assertTrue("Expected projector speed <= 1.42f, got $projectorSpeed", projectorSpeed <= 1.42f)
 
-        // Same audioUrl > 1.8s later is allowed (e.g. repeated short exclamation "Hả?")
+        // Same audioUrl within 0.45s is deduplicated; >0.45s later is allowed (e.g. repeated short exclamation "Hả?")
         val repeatedLater = HsAiSubtitleCue(
             index = 3,
-            startSec = 20.0,
-            endSec = 20.8,
+            startSec = 12.0,
+            endSec = 12.8,
             textVi = "Hả?",
             audioReady = true,
             audioUrl = "/api/audio/same.mp3",
         )
         assertTrue(
             HsAiNarrationController.isDuplicateBackToBackCue(
-                cue = c0.copy(startSec = 12.0),
+                cue = c0.copy(startSec = 11.55),
                 lastSpokenAudioUrl = "/api/audio/same.mp3",
                 lastSpokenNormText = "khác",
                 lastSpokenEndSec = 11.2,
@@ -1319,6 +1319,59 @@ class HsAiDubUnitTest {
                 lastSpokenEndSec = 11.2,
             ),
         )
+    }
+
+    @Test
+    fun ocrTranslate_bufferHoldCoverageAndTikTokBadgeWorkAsExpected() {
+        assertEquals(HsAiSourceMode.OCR_TRANSLATE, HsAiSourceMode.fromWire("ocr_translate"))
+        assertEquals("ocr_translate", HsAiSourceMode.OCR_TRANSLATE.wireValue)
+
+        val settings = HsAiMovieSettings(
+            dubEnabled = true,
+            subVisible = false,
+            sourceMode = HsAiSourceMode.OCR_TRANSLATE,
+            updatedAtMs = 1_766_000_123_000L,
+        )
+        val decodedLocal = HsAiDubPreferences.decodeMovieSettings(HsAiDubPreferences.encodeMovieSettings(settings))
+        assertEquals(HsAiSourceMode.OCR_TRANSLATE, decodedLocal.sourceMode)
+        assertTrue(decodedLocal.dubEnabled)
+        assertFalse(decodedLocal.subVisible)
+
+        val decodedCloud = HsAiDubSettingsRepository.decodeCloudPayload(
+            HsAiDubSettingsRepository.encodeCloudPayload(settings),
+        )
+        assertEquals(HsAiSourceMode.OCR_TRANSLATE, decodedCloud?.sourceMode)
+
+        // When no upcoming cue exists and coverage < effectiveSec + 2.4, hold MUST trigger even if !isServerPreparing
+        assertTrue(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 12.0,
+                effectiveSec = 10.0,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+                isCurrentlyHolding = false,
+            ),
+        )
+        assertFalse(
+            HsAiNarrationController.shouldHoldPlaybackForBuffer(
+                dubEnabled = true,
+                hasSession = true,
+                isComplete = false,
+                isServerPreparing = false,
+                readyUntilSec = 13.0,
+                effectiveSec = 10.0,
+                cues = emptyList(),
+                hasCachedAudio = { false },
+                isCurrentlyHolding = false,
+            ),
+        )
+
+        val tiktokVoice = HsAiVoiceOption(id = "cc_bv074", label = "BV074", provider = "capcut_tts")
+        assertEquals("TikTok", tiktokVoice.providerBadge())
     }
 
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {

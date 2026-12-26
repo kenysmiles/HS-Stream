@@ -319,4 +319,34 @@ class HsPortedProvidersUnitTest {
         assertEquals(23, provider.mainPage.size)
         assertTrue(provider.mainPage.all { it.horizontalImages })
     }
+
+    @Test
+    fun `PhimAICatalogParser findRelatedSeries groups multi-part franchises naturally`() {
+        val mk = { slug: String, title: String ->
+            PhimAICatalogParser.SeriesEntry(
+                slug = slug,
+                title = title,
+                channelName = "Nâu Review",
+                description = "",
+                posterUrl = "",
+                isFull = false,
+                lastUpdated = 1798000000000L,
+                year = 2026,
+                episodeCount = 1,
+                latestEpisodeLabel = "Tập 1",
+                episodeBadge = "1 tập",
+                genres = setOf("tu_tien"),
+                displayGenreLabels = listOf("Tu Tiên"),
+                fbEpisodes = emptyList(),
+                ytGroups = emptyMap(),
+            )
+        }
+        val p1 = mk("dau-pha-thuong-khung-phan-1", "Đấu Phá Thương Khung Phần 1")
+        val p2 = mk("dau-pha-thuong-khung-phan-2", "Đấu Phá Thương Khung Phần 2")
+        val sp = mk("dau-pha-thuong-khung-ngoai-truyen", "Đấu Phá Thương Khung: Ngoại Truyện")
+        val other = mk("pham-nhan-tu-tien", "Phàm Nhân Tu Tiên")
+
+        val related = PhimAICatalogParser.findRelatedSeries(p1, listOf(p1, sp, other, p2))
+        assertEquals(listOf("dau-pha-thuong-khung-phan-2", "dau-pha-thuong-khung-ngoai-truyen"), related.map { it.slug })
+    }
 }

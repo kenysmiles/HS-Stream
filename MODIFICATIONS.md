@@ -2,6 +2,12 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.16
+
+- thêm nguồn **PHIM AI** (`daoanhtong.com`) tích hợp sẵn với 20 thể loại chuẩn, kệ **Hoàn Thành (FULL)**, tự động cập nhật phim mới qua RSS + Cloud Bootstrap mỗi 5 phút, phát trực tiếp luồng MP4 HD/SD + YouTube và hiển thị khung poster ngang `16:9` không bị cắt hình.
+- thêm 3 kệ **Bảng Xếp Hạng** (`BXH Theo Tuần`, `BXH Theo Tháng`, `BXH Theo Năm`) chuẩn thuật toán `daoanhtong.com` và làm gọn toàn bộ nhãn thể loại (bỏ emoji).
+- đồng bộ liên kết *Xem tiếp* chéo giữa Web (`phim.nasanivietnam.net`) và App/TV/Máy chiếu cho nguồn `PHIM AI` (`/phimai/<slug>` & `?series=...`), kèm gợi ý **Các phần liên quan** cho phim nhiều phần.
+
 ## 2.0.15
 
 - sửa triệt để tình trạng **mất câu, mất chữ liên tục khi bật Thuyết minh AI trên máy chiếu 32-bit (`app-stable-standard-armeabi-v7a-release`)**:

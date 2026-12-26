@@ -850,4 +850,101 @@ object PhimAICatalogParser {
         )
         return sorted.mapIndexed { idx, row -> row.copy(rank = idx + 1) }
     }
+
+    private val RELATED_BRACKET_TAIL_REGEX = Regex(
+        """\s*[\(\[]\s*(?:phần|phan|mùa|mua|season|ss|part|ova|oad|movie|ngoại\s*truyện|phiên\s*ngoại|tiền\s*truyện|hậu\s*truyện|đặc\s*biệt|niên\s*phiên|bản\s*đặc\s*biệt|full|thuyết\s*minh|lồng\s*tiếng|vietsub|4k|hd|rmk|end|\d{4})[^)\]]*[\)\]]\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RELATED_COLON_SUBTITLE_REGEX = Regex(
+        """\s*:\s*(?:phần|phan|mùa|mua|season|ss|part|ova|oad|movie|the\s*movie|ngoại\s*truyện|phiên\s*ngoại|tiền\s*truyện|hậu\s*truyện|đặc\s*biệt|niên\s*phiên)\b.*$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RELATED_PART_TAIL_REGEX = Regex(
+        """\s*(?:[-–—|:·•]\s*)?\b(?:phần|phan|mùa|mua|season|ss|part|vol|book)\s*(?:\d+(?:\s*[-–—+&]\s*\d+)?|i{1,3}|iv|vi{0,3}|cuối|end|đặc\s*biệt)\s*(?:[-–—:]\s*.*)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RELATED_SPECIAL_TAIL_REGEX = Regex(
+        """\s*(?:[-–—|:·•]\s*)?\b(?:ova|oad|the\s*movie|movie|ngoại\s*truyện|phiên\s*ngoại|tiền\s*truyện|hậu\s*truyện|đặc\s*biệt|niên\s*phiên|phần\s*tổng\s*kết)\b(?:\s*\d+)?(?:\s*[-–—:]\s*.*)?$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val RELATED_TRAILING_NUMBER_REGEX = Regex("""\s+(?:[2-9]|1[0-2]|II|III|IV|V|VI|VII|VIII)$""")
+    private val RELATED_PART_NUMBER_REGEX = Regex("""\b(?:phần|phan|mùa|mua|season|ss|part)\s*(\d+)""", RegexOption.IGNORE_CASE)
+    private val RELATED_ROMAN_TAIL_REGEX = Regex("""(?:^|\s)(II|III|IV|V|VI|VII|VIII)\s*$""")
+    private val RELATED_STANDALONE_NUM_TAIL_REGEX = Regex("""(?:^|\s)([2-9]|1[0-2])\s*$""")
+
+    internal fun extractFranchiseRootFolded(title: String): String {
+        var clean = title.trim().replace(Regex("\\s+"), " ")
+        if (clean.isEmpty()) return ""
+        clean = RELATED_BRACKET_TAIL_REGEX.replace(clean, "")
+        clean = RELATED_COLON_SUBTITLE_REGEX.replace(clean, "")
+        for (i in 0 until 2) {
+            val next = RELATED_PART_TAIL_REGEX.replace(clean, "").trim()
+            if (next.isNotEmpty() && next != clean) {
+                clean = next
+                continue
+            }
+            val next2 = RELATED_SPECIAL_TAIL_REGEX.replace(clean, "").trim()
+            if (next2.isNotEmpty() && next2 != clean) {
+                clean = next2
+                continue
+            }
+            break
+        }
+        val words = clean.split(' ').filter { it.isNotEmpty() }
+        if (words.size >= 3) {
+            val stripped = RELATED_TRAILING_NUMBER_REGEX.replace(clean, "").trim()
+            if (stripped.length >= 5) {
+                clean = stripped
+            }
+        }
+        clean = clean.trim(' ', '\t', '\n', '\r', '|', '-', '–', '—', ':', ',', '·', '•')
+        return foldText(clean)
+    }
+
+    private fun extractPartSortOrder(title: String): Int {
+        val lower = title.lowercase(Locale.ROOT)
+        if ("tiền truyện" in lower || "tien truyen" in lower) return 0
+        RELATED_PART_NUMBER_REGEX.find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+            return it * 10
+        }
+        if ("phần cuối" in lower || "mùa cuối" in lower) return 490
+        if (Regex("""\bova\b""").containsMatchIn(lower)) return 500
+        if (Regex("""\bmovie\b""").containsMatchIn(lower)) return 600
+        if ("ngoại truyện" in lower || "ngoai truyen" in lower || "phiên ngoại" in lower || "phien ngoai" in lower) return 700
+        if ("đặc biệt" in lower || "niên phiên" in lower) return 800
+        RELATED_STANDALONE_NUM_TAIL_REGEX.find(title.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+            return it * 10
+        }
+        RELATED_ROMAN_TAIL_REGEX.find(title.trim())?.groupValues?.getOrNull(1)?.let { roman ->
+            val map = mapOf("II" to 2, "III" to 3, "IV" to 4, "V" to 5, "VI" to 6, "VII" to 7, "VIII" to 8)
+            map[roman]?.let { return it * 10 }
+        }
+        return 10
+    }
+
+    fun findRelatedSeries(
+        target: SeriesEntry,
+        index: List<SeriesEntry>,
+        limit: Int = 12,
+    ): List<SeriesEntry> {
+        if (limit <= 0 || index.isEmpty()) return emptyList()
+        val rootFolded = extractFranchiseRootFolded(target.title)
+        if (rootFolded.length < 4) return emptyList()
+        val rootWords = rootFolded.split(' ').count { it.isNotEmpty() }
+        val allowPrefixMatch = rootWords >= 2 && rootFolded.length >= 8
+
+        return index
+            .asSequence()
+            .filter { cand -> cand.slug != target.slug }
+            .filter { cand ->
+                val candRoot = extractFranchiseRootFolded(cand.title)
+                candRoot == rootFolded || (allowPrefixMatch && candRoot.startsWith("$rootFolded "))
+            }
+            .sortedWith(
+                compareBy<SeriesEntry> { extractPartSortOrder(it.title) }
+                    .thenBy { it.title.lowercase(Locale.ROOT) },
+            )
+            .take(limit)
+            .toList()
+    }
 }

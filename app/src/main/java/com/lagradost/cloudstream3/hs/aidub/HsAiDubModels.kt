@@ -5,6 +5,7 @@ enum class HsAiSourceMode(val wireValue: String, val label: String) {
     SUB("sub", "Dùng phụ đề có sẵn trên nguồn phim"),
     FILE("file", "Nạp file phụ đề rời (.srt / .vtt / .ass)"),
     OCR("ocr", "Quét chữ Vietsub trên màn hình (OCR)"),
+    OCR_TRANSLATE("ocr_translate", "Quét chữ trên màn hình và dịch (Trung / Anh / Khác)"),
     AUDIO("audio", "AI nghe âm thanh video để dịch");
 
     companion object {
@@ -80,7 +81,7 @@ data class HsAiVoiceOption(
     fun providerBadge(): String = when (provider.lowercase()) {
         "f5_tts" -> "F5-TTS"
         "edge_tts" -> "Edge"
-        "capcut_tts" -> "CapCut"
+        "capcut_tts" -> "TikTok"
         "piper_onnx" -> "Piper"
         "zerotts_onnx" -> "ZeroTTS"
         "donglao_onnx" -> "DongLao"

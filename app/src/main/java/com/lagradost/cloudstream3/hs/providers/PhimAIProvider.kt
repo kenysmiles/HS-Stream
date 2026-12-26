@@ -393,6 +393,10 @@ class PhimAIProvider : MainAPI() {
             plot = plotText
             year = series.year
             tags = tagLabels
+            val related = PhimAICatalogParser.findRelatedSeries(series, index)
+            if (related.isNotEmpty()) {
+                this.recommendations = related.map { it.toSearchResponse() }
+            }
         }
     }
 

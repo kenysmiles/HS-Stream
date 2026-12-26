@@ -1043,8 +1043,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                     sourceMode = HsAiSourceMode.FILE,
                     customFileUri = uri.toString(),
                     customFileName = fileName,
-                    dubEnabled = true,
-                    subVisible = true,
                 )
                 ctrl.updateSettings(updated, restartSession = true, forceRefresh = true)
                 showToast("Đã nạp phụ đề AI: $fileName", Toast.LENGTH_SHORT)

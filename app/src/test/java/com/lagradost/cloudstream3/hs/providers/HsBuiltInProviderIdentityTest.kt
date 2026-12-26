@@ -174,5 +174,33 @@ class HsBuiltInProviderIdentityTest {
                 "https://daoanhtong.com/phimai/dai-can-vuong-gia",
             ),
         )
+        assertEquals(
+            "tru-tien",
+            HsBuiltInProviderIdentity.extractSettingsSlug(
+                HsBuiltInProviderIdentity.PHIMAI,
+                "/phimai/tru-tien",
+            ),
+        )
+        assertEquals(
+            "https://daoanhtong.com/phimai/thien-dao-du-do-pham-nhan-van-dao",
+            HsBuiltInProviderIdentity.rewriteToActiveDomain(
+                HsBuiltInProviderIdentity.PHIMAI,
+                "/phimai/thien-dao-du-do-pham-nhan-van-dao",
+            ),
+        )
+        assertEquals(
+            "https://daoanhtong.com/phimai/thien-dao-du-do",
+            HsBuiltInProviderIdentity.rewriteToActiveDomain(
+                HsBuiltInProviderIdentity.PHIMAI,
+                "https://daoanhtong.com/?series=Thiên Đạo Dư Đồ",
+            ),
+        )
+        assertEquals(
+            "PHIM AI",
+            HsBuiltInProviderIdentity.providerName(
+                providerIdentity = "",
+                url = "/phimai/dai-can-vuong-gia",
+            ),
+        )
     }
 }

@@ -682,10 +682,16 @@ class HsAiNarrationController(
                         }
                     }
 
-                    HsAiSourceMode.OCR -> {
+                    HsAiSourceMode.OCR, HsAiSourceMode.OCR_TRANSLATE -> {
                         enableAsr = true
                         if (rawStreamUrl.isM3u8Url()) {
-                            overlayView?.showStatus("Đang nạp danh sách phân đoạn HLS để quét Vietsub...")
+                            overlayView?.showStatus(
+                                if (chosenMode == HsAiSourceMode.OCR_TRANSLATE) {
+                                    "Đang nạp phân đoạn HLS để quét chữ & dịch AI..."
+                                } else {
+                                    "Đang nạp danh sách phân đoạn HLS để quét Vietsub..."
+                                },
+                            )
                             val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
                                 m3u8Url = rawStreamUrl,
                                 referer = referer,
@@ -764,7 +770,7 @@ class HsAiNarrationController(
                     }
                 }
 
-                if ((chosenMode == HsAiSourceMode.OCR || chosenMode == HsAiSourceMode.AUDIO) &&
+                if ((chosenMode == HsAiSourceMode.OCR || chosenMode == HsAiSourceMode.OCR_TRANSLATE || chosenMode == HsAiSourceMode.AUDIO) &&
                     host.isWebViewMode() &&
                     rawStreamUrl.isBlank()
                 ) {
@@ -1026,11 +1032,23 @@ class HsAiNarrationController(
                 if (resp.durationSec > 0.0) {
                     sessionDurationSec = maxOf(sessionDurationSec, resp.durationSec)
                 }
+                if (!resp.complete && resp.readyUntil >= fromSec) {
+                    val covBefore = getCoveredUntil(posSec)
+                    if (covBefore.isFinite() && covBefore > resp.readyUntil + 0.25) {
+                        clampCoveredRangesAt(posSec, resp.readyUntil)
+                    }
+                }
                 if (resp.readyUntil > fromSec) {
                     addCoveredRange(fromSec, resp.readyUntil)
                 }
                 val covAtPos = getCoveredUntil(posSec)
-                readyUntilSec = if (covAtPos.isFinite()) maxOf(resp.readyUntil, covAtPos) else resp.readyUntil
+                readyUntilSec = if (!resp.complete && resp.readyUntil >= fromSec) {
+                    resp.readyUntil
+                } else if (covAtPos.isFinite()) {
+                    maxOf(resp.readyUntil, covAtPos)
+                } else {
+                    resp.readyUntil
+                }
                 isServerPreparing = resp.preparing
                 isComplete = resp.complete
                 if (!resp.preparing || cleanSubtitles.isNotEmpty() || resp.readyUntil >= posSec + 4.5) {
@@ -1055,11 +1073,12 @@ class HsAiNarrationController(
                     (resp.hlsRelay != null && (resp.hlsRelay.mode == "playlist" || bufferedAheadSec < HEALTHY_BUFFER_AHEAD_SEC))
                 val hasHealthyBufferAhead = bufferedAheadSec >= HEALTHY_BUFFER_AHEAD_SEC && !urgentRelay
 
-                if ((resp.complete && cues.all { !movieSettings.dubEnabled || it.silentCue || isCueAudioCachedOrSkipped(it) }) ||
-                    hasHealthyBufferAhead
+                if (!isPausedByBuffer && !wantsAutoResumeWhenReady &&
+                    ((resp.complete && cues.all { !movieSettings.dubEnabled || it.silentCue || isCueAudioCachedOrSkipped(it) }) ||
+                        hasHealthyBufferAhead)
                 ) {
                     nextPriority = 2
-                } else if (bufferedAheadSec < 12.0 || resp.preparing) {
+                } else if (isPausedByBuffer || wantsAutoResumeWhenReady || bufferedAheadSec < HEALTHY_BUFFER_AHEAD_SEC || resp.preparing) {
                     nextPriority = 1
                 }
 
@@ -1526,6 +1545,24 @@ class HsAiNarrationController(
         }
         coveredRanges.clear()
         coveredRanges.addAll(merged)
+    }
+
+    private fun clampCoveredRangesAt(curSec: Double, maxEndSec: Double) {
+        if (isComplete) return
+        val t = maxOf(0.0, curSec)
+        val cap = maxOf(0.0, maxEndSec)
+        val next = ArrayList<DoubleArray>(coveredRanges.size)
+        for (r in coveredRanges) {
+            if (r[0] <= t + 0.8 && r[1] >= t - 0.5 && r[1] > cap + 0.25) {
+                if (cap > r[0] + 0.05) {
+                    next += doubleArrayOf(r[0], cap)
+                }
+            } else {
+                next += r
+            }
+        }
+        coveredRanges.clear()
+        coveredRanges.addAll(next)
     }
 
     private fun getCoveredUntil(sec: Double): Double {
@@ -2371,7 +2408,7 @@ class HsAiNarrationController(
                     subtitleUrl = target.url
                 }
             }
-            HsAiSourceMode.OCR, HsAiSourceMode.AUDIO -> {
+            HsAiSourceMode.OCR, HsAiSourceMode.OCR_TRANSLATE, HsAiSourceMode.AUDIO -> {
                 enableAsr = true
                 if (resolvedVideoUrl.isM3u8Url()) {
                     val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
@@ -2747,13 +2784,13 @@ class HsAiNarrationController(
         private const val VOICE_SWITCH_DEBOUNCE_MS = 180L
         private const val SEEK_DEBOUNCE_MS = 220L
         private const val SEEK_LOW_BUFFER_SEC = 15.0
-        private const val HEALTHY_BUFFER_AHEAD_SEC = 25.0
-        internal const val HOLD_ENTER_IMMINENT_SEC = 1.8
+        private const val HEALTHY_BUFFER_AHEAD_SEC = 14.0
+        internal const val HOLD_ENTER_IMMINENT_SEC = 2.8
         internal const val HOLD_RESUME_WINDOW_SEC = 6.5
         internal const val HOLD_RESUME_FIRST_CUE_SEC = 8.0
         internal const val HOLD_RESUME_MIN_CUES = 2
         internal const val HOLD_RESUME_COVERAGE_SEC = 4.5
-        internal const val HOLD_ENTER_COVERAGE_SEC = 1.8
+        internal const val HOLD_ENTER_COVERAGE_SEC = 2.4
         internal const val MAX_PREFETCH_WINDOW_SEC = 90.0
         internal const val MAX_PREFETCH_CUES = 20
         internal const val MAX_CONCURRENT_AUDIO_DOWNLOADS = 4
@@ -3056,7 +3093,7 @@ class HsAiNarrationController(
             val words = OCR_WORD_REGEX.findAll(s.lowercase()).map { it.value }.toList()
             if (words.isEmpty()) return true
             val nonWordChars = s.count { !it.isLetterOrDigit() && !it.isWhitespace() }
-            if (s.length >= 5 && (nonWordChars.toDouble() / s.length) > 0.35 && words.size <= 3) return true
+            if (s.length >= 5 && (nonWordChars.toDouble() / s.length) > 0.55 && words.size <= 3) return true
 
             val wFold = words.map(::foldOcrAscii).filter { it.isNotEmpty() }
             if (wFold.isEmpty()) return true
@@ -3073,11 +3110,11 @@ class HsAiNarrationController(
                     consec = 1
                 }
             }
-            if (adjDups >= 2) return true
+            if (adjDups >= 3) return true
             if (wFold.size >= 5 && (wFold.toSet().size.toDouble() / wFold.size) <= 0.45) return true
-            if (wFold.size >= 3) {
+            if (wFold.size >= 5) {
                 val collapseCnt = wFold.count { it in OCR_COLLAPSE_WORDS }
-                if ((collapseCnt.toDouble() / wFold.size) >= 0.75 &&
+                if ((collapseCnt.toDouble() / wFold.size) >= 0.85 &&
                     (adjDups >= 1 || wFold.toSet().size <= maxOf(2, wFold.size / 2))
                 ) {
                     return true
@@ -3126,14 +3163,10 @@ class HsAiNarrationController(
             if (!dubEnabled) {
                 if (isCurrentlyHolding) {
                     val hasUpcomingSub = cues.any { it.endSec > effectiveSec + 0.05 && it.startSec <= effectiveSec + HOLD_RESUME_FIRST_CUE_SEC }
-                    return !hasUpcomingSub &&
-                        (isServerPreparing || readyUntilSec < reqNearResume) &&
-                        readyUntilSec < reqResumeCov
+                    return !hasUpcomingSub && readyUntilSec < reqResumeCov
                 }
                 val hasUpcomingSub = cues.any { it.endSec > effectiveSec + 0.05 && it.startSec <= effectiveSec + 4.0 }
-                return !hasUpcomingSub &&
-                    (isServerPreparing || readyUntilSec < reqNearEnter) &&
-                    readyUntilSec < reqEnterCov
+                return !hasUpcomingSub && readyUntilSec < reqEnterCov
             }
 
             if (isCurrentlyHolding) {
@@ -3169,8 +3202,7 @@ class HsAiNarrationController(
                     !it.silentCue
             }
             if (!hasAnyUpcomingCue) {
-                return (isServerPreparing || readyUntilSec < reqNearEnter) &&
-                    readyUntilSec < reqEnterCov
+                return readyUntilSec < reqEnterCov
             }
             return false
         }
@@ -3232,13 +3264,13 @@ class HsAiNarrationController(
             lastSpokenNormText: String,
             lastSpokenEndSec: Double,
         ): Boolean {
-            if (!cue.audioUrl.isNullOrBlank() && cue.audioUrl == lastSpokenAudioUrl && cue.startSec <= lastSpokenEndSec + 1.8) {
+            if (!cue.audioUrl.isNullOrBlank() && cue.audioUrl == lastSpokenAudioUrl && cue.startSec <= lastSpokenEndSec + 0.45) {
                 return true
             }
             val norm = normalizeSubtitleForDedup(cue.textVi)
             return norm.isNotEmpty() &&
                 norm == lastSpokenNormText &&
-                cue.startSec <= lastSpokenEndSec + 1.5
+                cue.startSec <= lastSpokenEndSec + 0.45
         }
     }
 }

@@ -7,6 +7,9 @@ HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f5
 - thêm nguồn **PHIM AI** (`daoanhtong.com`) tích hợp sẵn với 20 thể loại chuẩn, kệ **Hoàn Thành (FULL)**, tự động cập nhật phim mới qua RSS + Cloud Bootstrap mỗi 5 phút, phát trực tiếp luồng MP4 HD/SD + YouTube và hiển thị khung poster ngang `16:9` không bị cắt hình.
 - thêm 3 kệ **Bảng Xếp Hạng** (`BXH Theo Tuần`, `BXH Theo Tháng`, `BXH Theo Năm`) chuẩn thuật toán `daoanhtong.com` và làm gọn toàn bộ nhãn thể loại (bỏ emoji).
 - đồng bộ liên kết *Xem tiếp* chéo giữa Web (`phim.nasanivietnam.net`) và App/TV/Máy chiếu cho nguồn `PHIM AI` (`/phimai/<slug>` & `?series=...`), kèm gợi ý **Các phần liên quan** cho phim nhiều phần.
+- thiết kế lại bảng cài đặt **Suri AI (Vietsub & Thuyết minh)** dạng thẻ 3 vùng có thanh nút cố định dưới đáy (`Quét lại` / `Hủy` / `Áp dụng`) luôn bấm được khi màn hình nằm ngang, tách rời công tắc Bật Thuyết minh và Bật Phụ đề, bộ chọn giọng `RecyclerView` tìm kiếm/lọc nhanh hỗ trợ kho **1.200+ giọng TikTok / CapCut Cloud TTS** (ưu tiên cụm máy chủ độ trễ thấp kèm tự động chuyển dự phòng).
+- thiết kế lại **thanh công cụ phía trên khi xem nguồn Embed** gọn sạch với icon vector sắc nét, giới hạn vùng cuộn nút 66% không đè tiêu đề phim, sửa màu bấm trắng-trên-trắng và sửa nút Tải lại iframe.
+- thêm tùy chọn nguồn dịch **"Quét chữ trên màn hình & dịch sang tiếng Việt"** (`ocr_translate`) kết hợp bộ lọc xưng hô/ngữ cảnh phim, kèm tối ưu chống mất đoạn và chống kẹt bộ đệm thuyết minh.
 
 ## 2.0.15
 

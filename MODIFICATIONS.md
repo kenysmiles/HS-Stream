@@ -2,6 +2,11 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.17
+
+- sửa lỗi màn hình đen và khóa chống chặn quảng cáo khi phát phim nguồn **NGUONC** (`embed*.streamc.xyz` như *High Card*) trên trình phát WebView (`HsEmbedPlayback`, `HsEmbedPlayerController`): bọc trang nhúng trong `<iframe referrerpolicy="origin" allowfullscreen>` chuẩn không gắn `sandbox`, không trả phản hồi rỗng `0 byte` cho script kiểm tra của StreamC (vẫn chặn 100% popup/nhảy trang ngoài), mở `MIXED_CONTENT_ALWAYS_ALLOW` cho luồng phân đoạn HLS và tự động ẩn thanh công cụ phía trên sau khi vào video.
+- đồng bộ bộ giữ nhịp Thuyết minh AI (`HsAiNarrationController`) không bị treo chờ âm thanh tại các câu tĩnh / không có file đọc (`silentCue` / `audioUrl` rỗng).
+
 ## 2.0.16
 
 - thêm nguồn **PHIM AI** (`daoanhtong.com`) tích hợp sẵn với 20 thể loại chuẩn, kệ **Hoàn Thành (FULL)**, tự động cập nhật phim mới qua RSS + Cloud Bootstrap mỗi 5 phút, phát trực tiếp luồng MP4 HD/SD + YouTube và hiển thị khung poster ngang `16:9` không bị cắt hình.

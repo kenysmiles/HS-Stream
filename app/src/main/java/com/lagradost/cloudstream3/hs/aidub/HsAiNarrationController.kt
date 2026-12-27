@@ -3142,7 +3142,7 @@ class HsAiNarrationController(
         ): Boolean {
             if ((!dubEnabled && !subVisible) || (!hasSession && !isConnecting) || isComplete) return false
             if (isConnecting || !hasSession || isAwaitingSeek) return true
-            val isPlayable = { c: HsAiSubtitleCue -> c.audioReady && !c.audioUrl.isNullOrBlank() && hasCachedAudio(c) }
+            val isPlayable = { c: HsAiSubtitleCue -> c.silentCue || (c.audioReady && c.audioUrl.isNullOrBlank()) || (c.audioReady && !c.audioUrl.isNullOrBlank() && hasCachedAudio(c)) }
             val knownDur = if (totalDurationSec.isFinite() && totalDurationSec > 1.0) totalDurationSec else 0.0
             val effectiveEnd = if (knownDur > 0.0) maxOf(0.0, knownDur - 0.35) else Double.POSITIVE_INFINITY
             val reqResumeCov = minOf(effectiveSec + HOLD_RESUME_COVERAGE_SEC, effectiveEnd)

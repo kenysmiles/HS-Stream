@@ -112,18 +112,24 @@ class NguonCPlaybackTest {
     }
 
     @Test
-    fun `blocks ad tracker scripts while preserving streamc, jwplayer, turnstile, and media`() {
-        val embedUrl = "https://embed11.streamc.xyz/embed.php?hash=abc"
+    fun `allows streamc ad probes to avoid anti-adblock lockout while blocking trackers on other embeds`() {
+        val streamcEmbed = "https://embed11.streamc.xyz/embed.php?hash=abc"
+        val otherEmbed = "https://other.example.com/embed/123"
 
-        assertTrue(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://astronautlividlyreformer.com/on.js"))
-        assertTrue(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://cdn.popads.net/pop.js"))
+        // StreamC subresources must pass through untouched so StreamC does not trigger its hard anti-adblock lock.
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://astronautlividlyreformer.com/on.js"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://cdn.popads.net/pop.js"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://embed11.streamc.xyz/player.js"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://ssl.p.jwpcdn.com/player/v/8.37.1/jwplayer.js"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://challenges.cloudflare.com/turnstile/v0/api.js"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://imasdk.googleapis.com/js/sdkloader/ima3.js"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://cdn.example.com/hls/playlist.m3u8"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(streamcEmbed, "https://cdn.example.com/video/seg.mp4"))
 
-        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://embed11.streamc.xyz/player.js"))
-        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://ssl.p.jwpcdn.com/player/v/8.37.1/jwplayer.js"))
-        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://challenges.cloudflare.com/turnstile/v0/api.js"))
-        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://imasdk.googleapis.com/js/sdkloader/ima3.js"))
-        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://cdn.example.com/hls/playlist.m3u8"))
-        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(embedUrl, "https://cdn.example.com/video/seg.mp4"))
+        // Non-StreamC embeds continue blocking third-party ad tracker scripts.
+        assertTrue(HsEmbedPlayback.shouldBlockSubresourceRequest(otherEmbed, "https://astronautlividlyreformer.com/on.js"))
+        assertTrue(HsEmbedPlayback.shouldBlockSubresourceRequest(otherEmbed, "https://cdn.popads.net/pop.js"))
+        assertFalse(HsEmbedPlayback.shouldBlockSubresourceRequest(otherEmbed, "https://cdn.example.com/hls/playlist.m3u8"))
     }
 
     @Test
@@ -171,16 +177,24 @@ class NguonCPlaybackTest {
     }
 
     @Test
-    fun `wraps abyss and hydrax embeds inside sandboxed iframe to bypass frame busters`() {
+    fun `wraps streamc unsandboxed and wraps abyss and hydrax embeds inside sandboxed iframe`() {
         val abyssUrl = "https://abyss.rophim12.com/?v=wn6RgGIDm"
+        val streamcUrl = "https://embed1.streamc.xyz/embed.php?hash=592230b9c29d0598a1a4b351ad65ced2"
         assertTrue(HsEmbedPlayback.requiresIframeWrapper(abyssUrl))
         assertTrue(HsEmbedPlayback.requiresIframeWrapper("https://hydrax.net/watch?v=abc"))
-        assertFalse(HsEmbedPlayback.requiresIframeWrapper("https://embed13.streamc.xyz/embed.php?hash=123"))
+        assertTrue(HsEmbedPlayback.requiresIframeWrapper(streamcUrl))
 
-        val html = HsEmbedPlayback.buildIframeWrapperHtml(abyssUrl)
-        assertTrue(html.contains("<iframe"))
-        assertTrue(html.contains("src=\"https://abyss.rophim12.com/?v=wn6RgGIDm\""))
-        assertTrue(html.contains("referrerpolicy=\"origin\""))
-        assertTrue(html.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-presentation\""))
+        val abyssHtml = HsEmbedPlayback.buildIframeWrapperHtml(abyssUrl)
+        assertTrue(abyssHtml.contains("<iframe"))
+        assertTrue(abyssHtml.contains("src=\"https://abyss.rophim12.com/?v=wn6RgGIDm\""))
+        assertTrue(abyssHtml.contains("referrerpolicy=\"origin\""))
+        assertTrue(abyssHtml.contains("sandbox=\"allow-scripts allow-same-origin allow-forms allow-presentation\""))
+
+        val streamcHtml = HsEmbedPlayback.buildIframeWrapperHtml(streamcUrl)
+        assertTrue(streamcHtml.contains("<iframe"))
+        assertTrue(streamcHtml.contains("src=\"$streamcUrl\""))
+        assertTrue(streamcHtml.contains("referrerpolicy=\"origin\""))
+        assertTrue(streamcHtml.contains("allowfullscreen"))
+        assertFalse(streamcHtml.contains("sandbox="))
     }
 }

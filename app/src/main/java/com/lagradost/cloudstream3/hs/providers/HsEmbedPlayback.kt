@@ -71,7 +71,7 @@ object HsEmbedPlayback {
         return cleanHost.isNotEmpty() && streamcHostRegex.matches(cleanHost)
     }
 
-    fun requiresIframeWrapper(embedUrl: String): Boolean {
+    fun requiresSandboxedIframe(embedUrl: String): Boolean {
         val host = embedUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
         if (host.isEmpty()) return false
         return "abyss." in host ||
@@ -79,6 +79,12 @@ object HsEmbedPlayback {
             "abyssplayer." in host ||
             "hydrax." in host ||
             domainMatches(host, "short.ink")
+    }
+
+    fun requiresIframeWrapper(embedUrl: String): Boolean {
+        val host = embedUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+        if (host.isEmpty()) return false
+        return isDirectEmbedWebViewHost(host) || requiresSandboxedIframe(embedUrl)
     }
 
     fun buildIframeWrapperHtml(embedUrl: String): String {
@@ -94,6 +100,11 @@ object HsEmbedPlayback {
                 }
             }
         }
+        val sandboxAttr = if (requiresSandboxedIframe(embedUrl)) {
+            " sandbox=\"allow-scripts allow-same-origin allow-forms allow-presentation\""
+        } else {
+            ""
+        }
         return """
             <!DOCTYPE html>
             <html>
@@ -105,7 +116,7 @@ object HsEmbedPlayback {
             </style>
             </head>
             <body>
-            <iframe id="hs-embed-frame" src="$escapedUrl" sandbox="allow-scripts allow-same-origin allow-forms allow-presentation" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="origin"></iframe>
+            <iframe id="hs-embed-frame" src="$escapedUrl"$sandboxAttr allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="origin"></iframe>
             </body>
             </html>
         """.trimIndent()
@@ -162,6 +173,10 @@ object HsEmbedPlayback {
         if (allowedSubresourceSuffixes.any { path.endsWith(it) }) return false
 
         val initialHost = embedPageUrl.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+        // Never intercept subresources on StreamC (embed*.streamc.xyz): replacing ad-probe scripts
+        // with 0-byte responses triggers StreamC's hard anti-adblock lock screen. Popups and external
+        // redirects remain blocked by onCreateWindow and shouldOverrideUrlLoading.
+        if (isDirectEmbedWebViewHost(initialHost)) return false
         if (initialHost.isNotEmpty() && (host == initialHost || isSameBaseDomain(initialHost, host))) {
             return false
         }

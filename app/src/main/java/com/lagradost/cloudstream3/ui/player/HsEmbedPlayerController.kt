@@ -210,7 +210,7 @@ class HsEmbedPlayerController(
             wv.stopLoading()
             if (HsEmbedPlayback.requiresIframeWrapper(currentEmbedUrl)) {
                 val baseOrigin = currentReferer.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}/" }
-                    ?: "https://www.baprangtv.com/"
+                    ?: "https://phim.nguonc.com/"
                 currentWrapperBaseOrigin = baseOrigin
                 wv.loadDataWithBaseURL(
                     baseOrigin,
@@ -621,7 +621,7 @@ class HsEmbedPlayerController(
                 mediaPlaybackRequiresUserGesture = false
                 loadWithOverviewMode = true
                 useWideViewPort = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = false
                 userAgentString = userAgentString
@@ -665,6 +665,11 @@ class HsEmbedPlayerController(
                             detectedM3u8Headers = capturedHeaders
                             mainHandler.post {
                                 if (isActive) {
+                                    if (currentWrapperBaseOrigin.isNotEmpty() && !hasDetectedVideo) {
+                                        hasDetectedVideo = true
+                                        lastIsPaused = false
+                                        if (topBar?.isVisible == true) scheduleTopBarAutoHide()
+                                    }
                                     callbacks.onEmbedHlsDetected(targetUrl, capturedHeaders)
                                 }
                             }
@@ -687,6 +692,16 @@ class HsEmbedPlayerController(
                     super.onPageFinished(view, url)
                     if (!isActive || url.isNullOrBlank() || url == "about:blank") return
                     evaluateOnVideo(INSTALL_HLS_TIME_MAP_JS)
+                    if (currentWrapperBaseOrigin.isNotEmpty()) {
+                        val gen = loadGeneration
+                        mainHandler.postDelayed({
+                            if (isActive && gen == loadGeneration && currentWrapperBaseOrigin.isNotEmpty() && !hasDetectedVideo) {
+                                hasDetectedVideo = true
+                                lastIsPaused = false
+                                if (topBar?.isVisible == true) scheduleTopBarAutoHide()
+                            }
+                        }, 2500L)
+                    }
                     scheduleNextPoll(FAST_POLL_INTERVAL_MS)
                 }
 
@@ -1026,7 +1041,7 @@ class HsEmbedPlayerController(
             if (HsEmbedPlayback.requiresIframeWrapper(currentEmbedUrl)) {
                 val baseOrigin = currentWrapperBaseOrigin.ifBlank {
                     currentReferer.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}/" }
-                        ?: "https://www.baprangtv.com/"
+                        ?: "https://phim.nguonc.com/"
                 }
                 currentWrapperBaseOrigin = baseOrigin
                 wv.loadDataWithBaseURL(
@@ -1349,7 +1364,7 @@ class HsEmbedPlayerController(
                         if (!btn || btn.disabled || btn.hidden) continue;
                         if (btn.closest('#verification')) continue;
                         var label = (btn.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-                        if (label !== 'đóng thông báo' && label.indexOf('đóng thông báo') === -1) continue;
+                        if (label !== 'đóng thông báo' && label.indexOf('đóng thông báo') === -1 && label !== 'kiểm tra lại' && label.indexOf('kiểm tra lại') === -1) continue;
                         var clicks = parseInt(btn.getAttribute('data-hs-dismiss-clicks') || '0', 10);
                         if (clicks >= 4) continue;
                         var modal = btn.closest('[role="dialog"], [role="alertdialog"], .stream-playback-recovery');

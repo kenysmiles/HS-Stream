@@ -62,6 +62,12 @@
 -keep class **$$serializer { *; }
 -keepclassmembers class **$Companion { kotlinx.serialization.KSerializer serializer(...); }
 
+# Keep WebView JavascriptInterface bridges from R8 shrinking/obfuscation.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class com.lagradost.cloudstream3.ui.player.HsEmbedPlayerController$HsAiWebBridge { *; }
+
 # Rhino exposes optional desktop-Java adapters that are never used on Android.
 -dontwarn java.beans.BeanDescriptor
 -dontwarn java.beans.BeanInfo

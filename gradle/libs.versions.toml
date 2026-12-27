@@ -53,6 +53,7 @@ tmdbJava = "2.13.0"
 torrentserver = "7861970"
 tvprovider = "1.1.0"
 video = "1.0.0"
+webkit = "1.14.0"
 workRuntimeKtx = "2.11.2"
 zipline = "1.27.0"
 firebaseBom = "34.16.0"
@@ -67,8 +68,8 @@ minSdk = "23"
 compileSdk = "36"
 targetSdk = "36"
 
-versionCode = "24"
-versionName = "2.0.17"
+versionCode = "25"
+versionName = "2.0.18"
 
 [libraries]
 activity-ktx = { module = "androidx.activity:activity-ktx", version.ref = "activityKtx" }
@@ -138,6 +139,7 @@ tmdb-java = { module = "com.uwetrottmann.tmdb2:tmdb-java", version.ref = "tmdbJa
 torrentserver = { module = "com.github.recloudstream:torrentserver", version.ref = "torrentserver" }
 tvprovider = { module = "androidx.tvprovider:tvprovider", version.ref = "tvprovider" }
 video = { module = "com.google.android.mediahome:video", version.ref = "video" }
+androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "webkit" }
 work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "workRuntimeKtx" }
 zipline = { module = "app.cash.zipline:zipline-android", version.ref = "zipline" }
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebaseBom" }

@@ -9,6 +9,7 @@ import com.lagradost.cloudstream3.BuildConfig
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.hs.HsDeviceProfile
 import com.lagradost.cloudstream3.hs.providers.HsBuiltInProviderIdentity
+import com.lagradost.cloudstream3.hs.providers.KKPhimHlsSanitizer
 import com.lagradost.cloudstream3.hs.skip.HsSkipSettingsRepository
 import com.lagradost.cloudstream3.ui.player.CS3IPlayer
 import com.lagradost.cloudstream3.ui.player.SubtitleData
@@ -65,6 +66,7 @@ class HsAiNarrationController(
         fun setPausedForBuffering(paused: Boolean)
         fun setOriginalVideoVolume(duckActive: Boolean, originalVolumeFraction: Float)
         fun currentStreamUrl(): String
+        fun currentPreloadedHlsPlaylistText(): String = ""
         fun currentStreamHeaders(): Map<String, String>
         fun currentReferer(): String
         fun currentEpisode(): ResultEpisode?
@@ -368,13 +370,20 @@ class HsAiNarrationController(
     fun onStreamUrlDiscoveredInWebView() {
         if (!movieSettings.isActive) return
         val discoveredUrl = host.currentStreamUrl().trim()
-        if (discoveredUrl.isBlank()) return
-        val alreadyTargetingUrl = discoveredUrl == sessionStartedStreamUrl ||
-            discoveredUrl == sessionAttemptedStreamUrl ||
-            discoveredUrl == sessionResolvedStreamUrl
+        val preloadedText = host.currentPreloadedHlsPlaylistText().trim()
+        if (discoveredUrl.isBlank() && preloadedText.isBlank()) return
+        val alreadyTargetingUrl = discoveredUrl.isNotBlank() && (
+            discoveredUrl == sessionStartedStreamUrl ||
+                discoveredUrl == sessionAttemptedStreamUrl ||
+                discoveredUrl == sessionResolvedStreamUrl
+            )
+        val hasPreloadedUpgrade = preloadedText.isNotBlank() &&
+            session?.hlsRelay == null &&
+            cues.isEmpty()
         val isConnecting = sessionJob?.isActive == true
         val shouldStartRealSession = when {
             waitingForWebViewStream -> true
+            hasPreloadedUpgrade -> !isConnecting || (sessionAttemptedStreamUrl.isBlank() && discoveredUrl.isNotBlank())
             session == null && !isConnecting -> true
             isConnecting -> !alreadyTargetingUrl && sessionAttemptedStreamUrl.isNotBlank()
             sessionStartedStreamUrl.isBlank() && session?.hlsRelay == null -> true
@@ -382,6 +391,17 @@ class HsAiNarrationController(
         }
         if (shouldStartRealSession) {
             startOrRestartSession(forceRefresh = false)
+        }
+    }
+
+    private fun preparePreloadedWebViewPlaylist(rawText: String, baseUrl: String): String {
+        val clean = rawText.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+        if (!clean.startsWith("#EXTM3U") || !clean.contains("#EXTINF:")) return ""
+        val sanitized = KKPhimHlsSanitizer.sanitizePlaylist(clean, baseUrl)
+        return if (baseUrl.startsWith("http://", true) || baseUrl.startsWith("https://", true)) {
+            HsAiHlsRelayHelper.absolutizeMediaPlaylist(sanitized, baseUrl)
+        } else {
+            sanitized
         }
     }
 
@@ -638,8 +658,22 @@ class HsAiNarrationController(
 
                 val identity = buildIdentityPayload()
                 val rawStreamUrl = host.currentStreamUrl().trim()
-                sessionAttemptedStreamUrl = rawStreamUrl
                 val referer = host.currentReferer()
+                val preloadedRawPlaylist = if (host.isWebViewMode()) {
+                    host.currentPreloadedHlsPlaylistText().trim()
+                } else {
+                    ""
+                }
+                val preloadedMediaPlaylist = if (preloadedRawPlaylist.isNotBlank()) {
+                    preparePreloadedWebViewPlaylist(
+                        preloadedRawPlaylist,
+                        rawStreamUrl.ifBlank { referer },
+                    )
+                } else {
+                    ""
+                }
+                val hasUsablePreloadedPlaylist = preloadedMediaPlaylist.isNotBlank()
+                sessionAttemptedStreamUrl = rawStreamUrl
                 val streamHeaders = host.currentStreamHeaders()
                 val subs = host.availableSubtitles()
 
@@ -684,7 +718,21 @@ class HsAiNarrationController(
 
                     HsAiSourceMode.OCR, HsAiSourceMode.OCR_TRANSLATE -> {
                         enableAsr = true
-                        if (rawStreamUrl.isM3u8Url()) {
+                        if (hasUsablePreloadedPlaylist) {
+                            overlayView?.showStatus(
+                                if (chosenMode == HsAiSourceMode.OCR_TRANSLATE) {
+                                    "Đang nạp phân đoạn HLS để quét chữ & dịch AI..."
+                                } else {
+                                    "Đang nạp danh sách phân đoạn HLS để quét Vietsub..."
+                                },
+                            )
+                            val plUrl = rawStreamUrl.ifBlank { referer }
+                            hlsPlaylistUrl = plUrl
+                            hlsPlaylistText = preloadedMediaPlaylist
+                            hlsTimeMapper.setPlaylist(preloadedMediaPlaylist)
+                            resolvedVideoUrl = plUrl.takeIf { it.isNotBlank() }
+                            forceClientHlsRelay = true
+                        } else if (rawStreamUrl.isM3u8Url()) {
                             overlayView?.showStatus(
                                 if (chosenMode == HsAiSourceMode.OCR_TRANSLATE) {
                                     "Đang nạp phân đoạn HLS để quét chữ & dịch AI..."
@@ -711,7 +759,14 @@ class HsAiNarrationController(
 
                     HsAiSourceMode.AUDIO -> {
                         enableAsr = true
-                        if (rawStreamUrl.isM3u8Url()) {
+                        if (hasUsablePreloadedPlaylist) {
+                            val plUrl = rawStreamUrl.ifBlank { referer }
+                            hlsPlaylistUrl = plUrl
+                            hlsPlaylistText = preloadedMediaPlaylist
+                            hlsTimeMapper.setPlaylist(preloadedMediaPlaylist)
+                            resolvedVideoUrl = plUrl.takeIf { it.isNotBlank() }
+                            forceClientHlsRelay = true
+                        } else if (rawStreamUrl.isM3u8Url()) {
                             val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
                                 m3u8Url = rawStreamUrl,
                                 referer = referer,
@@ -739,6 +794,15 @@ class HsAiNarrationController(
                             } else {
                                 subtitleUrl = autoSub.url
                             }
+                        } else if (hasUsablePreloadedPlaylist) {
+                            enableAsr = true
+                            overlayView?.showStatus("Đang quét luồng phim & tách Vietsub AI...")
+                            val plUrl = rawStreamUrl.ifBlank { referer }
+                            hlsPlaylistUrl = plUrl
+                            hlsPlaylistText = preloadedMediaPlaylist
+                            hlsTimeMapper.setPlaylist(preloadedMediaPlaylist)
+                            resolvedVideoUrl = plUrl.takeIf { it.isNotBlank() }
+                            forceClientHlsRelay = true
                         } else if (rawStreamUrl.isM3u8Url()) {
                             enableAsr = true
                             overlayView?.showStatus("Đang quét luồng phim & tách Vietsub AI...")
@@ -772,7 +836,8 @@ class HsAiNarrationController(
 
                 if ((chosenMode == HsAiSourceMode.OCR || chosenMode == HsAiSourceMode.OCR_TRANSLATE || chosenMode == HsAiSourceMode.AUDIO) &&
                     host.isWebViewMode() &&
-                    rawStreamUrl.isBlank()
+                    rawStreamUrl.isBlank() &&
+                    !hasUsablePreloadedPlaylist
                 ) {
                     waitingForWebViewStream = true
                     isConnectingSession = false

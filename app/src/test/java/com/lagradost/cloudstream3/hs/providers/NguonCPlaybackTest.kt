@@ -109,6 +109,16 @@ class NguonCPlaybackTest {
         assertTrue(script.contains("MutationObserver"))
         assertTrue(script.contains("btn.closest('#verification')"))
         assertTrue(!script.contains("p.skipAd()"))
+
+        val allFramesScript = com.lagradost.cloudstream3.ui.player.HsEmbedPlayerController.ALL_FRAMES_EMBED_SCRIPT_JS
+        assertTrue(allFramesScript.contains("SubtleCrypto"))
+        assertTrue(allFramesScript.contains("#ENC-AESGCM"))
+        assertTrue(allFramesScript.contains("onHlsPlaylistCaptured"))
+        assertTrue(allFramesScript.contains("onVideoStateReport"))
+        assertTrue(allFramesScript.contains("__hsDispatchCmd"))
+        assertTrue(allFramesScript.contains("imasdk.googleapis.com"))
+        assertTrue(allFramesScript.contains("đóng thông báo"))
+        assertTrue(allFramesScript.contains("MutationObserver"))
     }
 
     @Test

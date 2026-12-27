@@ -2791,6 +2791,11 @@ class GeneratorPlayer : FullScreenPlayer() {
                         ?: currentSelectedLink?.second?.uri?.toString().orEmpty()
                 }
 
+                override fun currentPreloadedHlsPlaylistText(): String {
+                    val embed = hsEmbedController
+                    return if (embed?.isActive == true) embed.detectedM3u8PlaylistText else ""
+                }
+
                 override fun currentStreamHeaders(): Map<String, String> {
                     val embed = hsEmbedController
                     if (embed?.isActive == true) {

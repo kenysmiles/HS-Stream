@@ -2,6 +2,12 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.18
+
+- nâng cấp trình phát WebView nguồn **NGUONC** (`embed*.streamc.xyz`) bằng `androidx.webkit` `DOCUMENT_START_SCRIPT` chạy xuyên suốt **mọi frame** (khung bọc ngoài, iframe `streamc.xyz` chéo tên miền và iframe quảng cáo Google IMA `imasdk.googleapis.com`):
+  - diệt quảng cáo đa tầng mà không chạm tới bộ kiểm tra chống chặn quảng cáo của StreamC: cắt đoạn quảng cáo chèn giữa `#EXT-X-DISCONTINUITY` ngay trong `Blob` HLS, tua nhanh tắt tiếng `16x` + tự bấm `Bỏ qua quảng cáo` cho quảng cáo pre-roll/mid-roll trong JWPlayer và IMA iframe, ẩn banner/lớp phủ `<a target="_blank">` cướp click và tự đóng hộp thoại `"Đóng thông báo"`;
+  - bắt trực tiếp playlist HLS đã giải mã AES-GCM (`#ENC-AESGCM` qua `SubtleCrypto.decrypt` / `stream-bootstrap`) và truyền thẳng sang **Suri AI (Vietsub & Thuyết minh)** kèm cầu nối lệnh 2 chiều `postMessage` (`play`/`pause`/`seek`/`volume`/`fetchBytes`) và bộ ánh xạ PTS `SourceBuffer`, khắc phục triệt để lỗi treo `"Đang đợi luồng phát từ trình phát WebView..."`.
+
 ## 2.0.17
 
 - sửa lỗi màn hình đen và khóa chống chặn quảng cáo khi phát phim nguồn **NGUONC** (`embed*.streamc.xyz` như *High Card*) trên trình phát WebView (`HsEmbedPlayback`, `HsEmbedPlayerController`): bọc trang nhúng trong `<iframe referrerpolicy="origin" allowfullscreen>` chuẩn không gắn `sandbox`, không trả phản hồi rỗng `0 byte` cho script kiểm tra của StreamC (vẫn chặn 100% popup/nhảy trang ngoài), mở `MIXED_CONTENT_ALWAYS_ALLOW` cho luồng phân đoạn HLS và tự động ẩn thanh công cụ phía trên sau khi vào video.

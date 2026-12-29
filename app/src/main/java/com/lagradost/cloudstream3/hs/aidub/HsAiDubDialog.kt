@@ -952,7 +952,7 @@ object HsAiDubDialog {
                     if (!isVn) return false
                 }
                 "capcut" -> if (prov != "capcut_tts") return false
-                "local" -> if (prov !in setOf("vieneu_onnx", "vieneu_turbo_d3", "vieneu_turbo_int8", "bambu_onnx", "piper_onnx", "zerotts_onnx", "donglao_onnx", "rvc_onnx", "local_gpu_f5")) return false
+                "local" -> if (prov !in setOf("vieneu_onnx", "vieneu_turbo_d3", "vieneu_turbo_int8", "bambu_onnx", "piper_onnx", "zerotts_onnx", "donglao_onnx", "rvc_onnx", "vieneu_lora", "local_gpu_f5")) return false
                 "male" -> if (g != "male") return false
                 "female" -> if (g != "female") return false
             }

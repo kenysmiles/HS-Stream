@@ -87,6 +87,7 @@ data class HsAiVoiceOption(
         "donglao_onnx" -> "DongLao"
         "bambu_onnx" -> "Bambu"
         "vieneu_turbo_d3" -> "VieNeu d3"
+        "vieneu_lora" -> "LoRA 48k"
         "rvc_onnx" -> "RVC 48k"
         "vieneu_onnx", "vieneu_turbo_int8" -> "VieNeu"
         "local_gpu_f5" -> "Clone"

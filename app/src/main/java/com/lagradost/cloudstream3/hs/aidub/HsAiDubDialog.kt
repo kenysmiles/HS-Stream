@@ -531,6 +531,13 @@ object HsAiDubDialog {
             initial = working.neonText,
         ) { checked ->
             working = working.copy(neonText = checked)
+            controller.previewSubtitleStyle(
+                working.neonText,
+                working.maskHardsubBox,
+                working.subFontScalePercent,
+                working.subBottomPercent,
+                working.subBgOpacityPercent,
+            )
         }
         val (maskRow, _) = switchRow(
             title = "Hộp đen che chữ sub cũ trên phim",
@@ -538,6 +545,122 @@ object HsAiDubDialog {
             initial = working.maskHardsubBox,
         ) { checked ->
             working = working.copy(maskHardsubBox = checked)
+            controller.previewSubtitleStyle(
+                working.neonText,
+                working.maskHardsubBox,
+                working.subFontScalePercent,
+                working.subBottomPercent,
+                working.subBgOpacityPercent,
+            )
+        }
+
+        fun makePercentSliderCard(
+            title: String,
+            minVal: Int,
+            maxVal: Int,
+            stepVal: Int,
+            defaultVal: Int,
+            initialVal: Int,
+            onValueChanged: (Int) -> Unit,
+        ): LinearLayout {
+            val steps = ((maxVal - minVal) / stepVal).coerceAtLeast(1)
+            val cardView = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(BG_CARD)
+                    setStroke(dp(1), STROKE_CARD)
+                }
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(8) }
+            }
+            val head = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val labelTv = TextView(context).apply {
+                text = title
+                setTextColor(TEXT_PRIMARY)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            lateinit var seekBar: SeekBar
+            val valueTv = TextView(context).apply {
+                text = "$initialVal%"
+                setTextColor(ACCENT_GOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(dp(8), dp(2), dp(4), dp(2))
+                setOnClickListener {
+                    seekBar.progress = ((defaultVal - minVal) / stepVal).coerceIn(0, steps)
+                    text = "$defaultVal%"
+                    onValueChanged(defaultVal)
+                }
+            }
+            head.addView(labelTv)
+            head.addView(valueTv)
+            seekBar = SeekBar(context).apply {
+                max = steps
+                keyProgressIncrement = 1
+                isFocusable = true
+                progress = ((initialVal - minVal) / stepVal).coerceIn(0, steps)
+                progressTintList = ColorStateList.valueOf(ACCENT_GOLD)
+                thumbTintList = ColorStateList.valueOf(ACCENT_GOLD)
+                progressBackgroundTintList = ColorStateList.valueOf(0x33FFFFFF)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(6) }
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                        val v = (minVal + progress * stepVal).coerceIn(minVal, maxVal)
+                        valueTv.text = "$v%"
+                        if (fromUser) onValueChanged(v)
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+                })
+            }
+            cardView.addView(head)
+            cardView.addView(seekBar)
+            return cardView
+        }
+
+        val subScaleCard = makePercentSliderCard(
+            title = "Cỡ chữ phụ đề Vietsub AI",
+            minVal = 75,
+            maxVal = 160,
+            stepVal = 5,
+            defaultVal = 100,
+            initialVal = HsAiDubPreferences.sanitizeSubFontScalePercent(working.subFontScalePercent),
+        ) { v ->
+            working = working.copy(subFontScalePercent = v)
+            controller.previewSubtitleStyle(working.neonText, working.maskHardsubBox, working.subFontScalePercent, working.subBottomPercent, working.subBgOpacityPercent)
+        }
+        val subBottomCard = makePercentSliderCard(
+            title = "Vị trí phụ đề (Thấp / Cao)",
+            minVal = 2,
+            maxVal = 24,
+            stepVal = 1,
+            defaultVal = 9,
+            initialVal = HsAiDubPreferences.sanitizeSubBottomPercent(working.subBottomPercent),
+        ) { v ->
+            working = working.copy(subBottomPercent = v)
+            controller.previewSubtitleStyle(working.neonText, working.maskHardsubBox, working.subFontScalePercent, working.subBottomPercent, working.subBgOpacityPercent)
+        }
+        val subOpacityCard = makePercentSliderCard(
+            title = "Độ đậm hộp che sub gốc",
+            minVal = 30,
+            maxVal = 100,
+            stepVal = 5,
+            defaultVal = 88,
+            initialVal = HsAiDubPreferences.sanitizeSubBgOpacityPercent(working.subBgOpacityPercent),
+        ) { v ->
+            working = working.copy(subBgOpacityPercent = v)
+            controller.previewSubtitleStyle(working.neonText, working.maskHardsubBox, working.subFontScalePercent, working.subBottomPercent, working.subBgOpacityPercent)
         }
 
         val voices = controller.getVoiceChoices()
@@ -735,6 +858,9 @@ object HsAiDubDialog {
         content.addView(sectionHeader("HIỂN THỊ PHỤ ĐỀ"))
         content.addView(neonRow)
         content.addView(maskRow)
+        content.addView(subScaleCard)
+        content.addView(subBottomCard)
+        content.addView(subOpacityCard)
 
         content.addView(sectionHeader("GIỌNG ĐỌC & NGUỒN DỊCH"))
         content.addView(voiceRow.container)

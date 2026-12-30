@@ -2,6 +2,13 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## 2.0.19
+
+- **Chế độ Thuyết minh AI Studio & giọng đọc mượt mà**: giữ âm lượng phim gốc ổn định (không còn tự hạ/nâng theo từng câu), giới hạn độ giật tốc độ giữa các câu thoại liên tiếp (`lastAppliedCueSpeed`), thanh kéo chỉnh tốc độ đọc giọng AI (`0.8x–2.0x`) giữ nguyên cao độ có đồng bộ tài khoản, và thêm nhãn/bộ lọc **VieNeu LoRA 48k**.
+- **Phân vai Đa Nhân Vật Tự Động (3–5 giọng trong `auto_multi`)**: cập nhật `isCueVoiceCompatible` hỗ trợ nhận và phát trọn vẹn toàn bộ dàn 3–5 vai Nam/Nữ phân theo nhân vật từ Server Hub.
+- **Tùy chỉnh Phụ đề Vietsub AI (Web ↔ App ↔ TV/Máy chiếu)**: thêm 3 thanh kéo thân thiện điều khiển remote D-pad cho **Cỡ chữ phụ đề (`75%–160%`)**, **Vị trí Cao/Thấp (`2%–24%`)**, và **Độ đậm hộp che sub gốc (`30%–100%`)**, đồng bộ 2 chiều theo tài khoản (`fsc`, `sbot`, `sbgo`).
+- **Tối ưu bộ nhớ đệm âm thanh trên ổ đĩa**: nâng giới hạn cache LRU lên **250 MB** (chuẩn) / **64 MB** (máy chiếu RAM thấp) để lưu trọn 2+ tập phim mà không tràn bộ nhớ, kèm tự dọn file `.tmp_*` lỗi cũ hơn 10 phút.
+
 ## 2.0.18
 
 - nâng cấp trình phát WebView nguồn **NGUONC** (`embed*.streamc.xyz`) bằng `androidx.webkit` `DOCUMENT_START_SCRIPT` chạy xuyên suốt **mọi frame** (khung bọc ngoài, iframe `streamc.xyz` chéo tên miền và iframe quảng cáo Google IMA `imasdk.googleapis.com`):

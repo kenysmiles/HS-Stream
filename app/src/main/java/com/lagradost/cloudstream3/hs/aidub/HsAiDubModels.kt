@@ -120,6 +120,9 @@ data class HsAiMovieSettings(
     val voiceSpeedPercent: Int = 100,
     val neonText: Boolean = true,
     val maskHardsubBox: Boolean = true,
+    val subFontScalePercent: Int = 100,
+    val subBottomPercent: Int = 9,
+    val subBgOpacityPercent: Int = 88,
     val voiceId: String = "",
     val multiMaleVoice: String = "",
     val multiFemaleVoice: String = "",
@@ -258,8 +261,8 @@ object HsAiDefaultVoices {
 
     val autoMultiOption = HsAiVoiceOption(
         id = AUTO_MULTI_VOICE_ID,
-        label = "Đa giọng tự động (Nam / Nữ)",
-        description = "Tự nhận diện giọng Nam & Nữ theo nhân vật",
+        label = "Đa giọng tự động (3–5 vai)",
+        description = "Tự phân vai Nam / Nữ & đa nhân vật theo mạch hội thoại",
         gender = "multi",
         isBuiltin = true,
         provider = "",

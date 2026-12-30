@@ -51,6 +51,9 @@ object HsAiDubSettingsRepository {
             .put("spd", HsAiDubPreferences.sanitizeVoiceSpeedPercent(settings.voiceSpeedPercent))
             .put("neon", settings.neonText)
             .put("mask", settings.maskHardsubBox)
+            .put("fsc", HsAiDubPreferences.sanitizeSubFontScalePercent(settings.subFontScalePercent))
+            .put("sbot", HsAiDubPreferences.sanitizeSubBottomPercent(settings.subBottomPercent))
+            .put("sbgo", HsAiDubPreferences.sanitizeSubBgOpacityPercent(settings.subBgOpacityPercent))
             .put("voice", cleanVoice.take(80))
             .put("explicit", cleanVoice.isNotEmpty())
             .put("male", settings.multiMaleVoice.trim().take(80))
@@ -88,6 +91,21 @@ object HsAiDubSettingsRepository {
             },
             neonText = json.optBoolean("neon", true),
             maskHardsubBox = json.optBoolean("mask", true),
+            subFontScalePercent = if (json.has("fsc")) {
+                HsAiDubPreferences.sanitizeSubFontScalePercent(json.optInt("fsc", 100))
+            } else {
+                100
+            },
+            subBottomPercent = if (json.has("sbot")) {
+                HsAiDubPreferences.sanitizeSubBottomPercent(json.optInt("sbot", 9))
+            } else {
+                9
+            },
+            subBgOpacityPercent = if (json.has("sbgo")) {
+                HsAiDubPreferences.sanitizeSubBgOpacityPercent(json.optInt("sbgo", 88))
+            } else {
+                88
+            },
             voiceId = voice,
             multiMaleVoice = json.optString("male", "").trim(),
             multiFemaleVoice = json.optString("female", "").trim(),

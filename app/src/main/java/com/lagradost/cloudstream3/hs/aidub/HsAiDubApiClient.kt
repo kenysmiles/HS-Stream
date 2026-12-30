@@ -28,8 +28,9 @@ import kotlin.coroutines.resume
 object HsAiDubApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val binaryMediaType = "application/octet-stream".toMediaType()
-    private const val MAX_AUDIO_CACHE_BYTES_STANDARD = 48L * 1024L * 1024L
-    private const val MAX_AUDIO_CACHE_BYTES_Q10 = 16L * 1024L * 1024L
+    private const val MAX_AUDIO_CACHE_BYTES_STANDARD = 250L * 1024L * 1024L
+    private const val MAX_AUDIO_CACHE_BYTES_Q10 = 64L * 1024L * 1024L
+    private const val STALE_TMP_FILE_AGE_MS = 10L * 60L * 1000L
     private const val CACHE_PROTECT_RECENT_MS = 15L * 60L * 1000L
 
     private val apiClient by lazy {
@@ -495,11 +496,16 @@ object HsAiDubApiClient {
     }
 
     private fun trimAudioCacheIfNeeded(context: Context, cacheDir: File) {
+        val now = System.currentTimeMillis()
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith(".tmp_") && (now - f.lastModified()) > STALE_TMP_FILE_AGE_MS) {
+                runCatching { f.delete() }
+            }
+        }
         val capBytes = if (HsDeviceProfile.isLowResourceDevice(context)) MAX_AUDIO_CACHE_BYTES_Q10 else MAX_AUDIO_CACHE_BYTES_STANDARD
         val files = cacheDir.listFiles()?.filter { it.isFile && !it.name.startsWith(".tmp_") } ?: return
         var total = files.sumOf { it.length() }
         if (total <= capBytes) return
-        val now = System.currentTimeMillis()
         val hardCap = capBytes * 135 / 100
         val targetBytes = capBytes * 80 / 100
         val sorted = files.sortedBy { it.lastModified() }

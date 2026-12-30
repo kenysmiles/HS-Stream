@@ -30,9 +30,15 @@ class HsAiOverlayView @JvmOverloads constructor(
     private val subtitleView: TextView
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lowResourceDevice = HsDeviceProfile.isLowResourceDevice(context)
+    private val isTvLayout = isLayout(TV or EMULATOR)
     private var lastSubtitleClearAt = 0L
     private var lastStatusText = ""
     private var lastSubtitleText = ""
+    private var curNeonText = true
+    private var curMaskHardsubBox = true
+    private var curSubFontScalePercent = 100
+    private var curSubBottomPercent = 9
+    private var curSubBgOpacityPercent = 88
 
     private val maskBackdropDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
@@ -136,14 +142,55 @@ class HsAiOverlayView @JvmOverloads constructor(
         }
     }
 
-    fun applyStyle(neonText: Boolean, maskHardsubBox: Boolean) {
-        subtitleView.background = if (maskHardsubBox) maskBackdropDrawable else plainBackdropDrawable
+    fun applyStyle(
+        neonText: Boolean,
+        maskHardsubBox: Boolean,
+        subFontScalePercent: Int = curSubFontScalePercent,
+        subBottomPercent: Int = curSubBottomPercent,
+        subBgOpacityPercent: Int = curSubBgOpacityPercent,
+    ) {
+        curNeonText = neonText
+        curMaskHardsubBox = maskHardsubBox
+        curSubFontScalePercent = HsAiDubPreferences.sanitizeSubFontScalePercent(subFontScalePercent)
+        curSubBottomPercent = HsAiDubPreferences.sanitizeSubBottomPercent(subBottomPercent)
+        curSubBgOpacityPercent = HsAiDubPreferences.sanitizeSubBgOpacityPercent(subBgOpacityPercent)
+
+        val baseSp = if (isTvLayout) 22f else 17.5f
+        subtitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, baseSp * (curSubFontScalePercent / 100f))
+
+        val refHeight = if (height > 0) height else resources.displayMetrics.heightPixels
+        val lp = subtitleView.layoutParams as? LayoutParams
+        if (lp != null) {
+            val targetBottom = (refHeight * (curSubBottomPercent / 100f)).toInt().coerceAtLeast(dp(8))
+            if (lp.bottomMargin != targetBottom) {
+                lp.bottomMargin = targetBottom
+                subtitleView.layoutParams = lp
+            }
+        }
+
+        if (maskHardsubBox) {
+            val alpha = (curSubBgOpacityPercent * 255 / 100).coerceIn(40, 255)
+            maskBackdropDrawable.setColor((alpha shl 24) or 0x00080C14)
+            subtitleView.background = maskBackdropDrawable
+        } else {
+            val alpha = (curSubBgOpacityPercent * 140 / 100).coerceIn(20, 180)
+            plainBackdropDrawable.setColor(alpha shl 24)
+            subtitleView.background = plainBackdropDrawable
+        }
+
         if (lowResourceDevice) {
             subtitleView.setShadowLayer(2.5f, 0f, 1.5f, Color.BLACK)
         } else if (neonText) {
             subtitleView.setShadowLayer(12f, 0f, 0f, 0xFF00E5FF.toInt())
         } else {
             subtitleView.setShadowLayer(4f, 1.5f, 1.5f, Color.BLACK)
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (h > 0 && h != oldh) {
+            post { applyStyle(curNeonText, curMaskHardsubBox, curSubFontScalePercent, curSubBottomPercent, curSubBgOpacityPercent) }
         }
     }
 

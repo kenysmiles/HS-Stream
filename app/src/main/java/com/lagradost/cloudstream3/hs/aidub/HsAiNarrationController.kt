@@ -312,7 +312,13 @@ class HsAiNarrationController(
         val mediaId = resolveMediaId(episode, fallbackUrl)
         val epToken = "${mediaId}|${episode?.id ?: 0}|$fallbackUrl"
         if (epToken == currentEpisodeToken && movieSettings.isActive) {
-            overlayView?.applyStyle(movieSettings.neonText, movieSettings.maskHardsubBox)
+            overlayView?.applyStyle(
+                movieSettings.neonText,
+                movieSettings.maskHardsubBox,
+                movieSettings.subFontScalePercent,
+                movieSettings.subBottomPercent,
+                movieSettings.subBgOpacityPercent,
+            )
             applyConfiguredOriginalVolume()
             return
         }
@@ -360,7 +366,13 @@ class HsAiNarrationController(
         autoRecoveredPoisonedCache = false
         forceBottomOcrRecovery = false
         movieSettings = loadedSettings
-        overlayView?.applyStyle(movieSettings.neonText, movieSettings.maskHardsubBox)
+        overlayView?.applyStyle(
+            movieSettings.neonText,
+            movieSettings.maskHardsubBox,
+            movieSettings.subFontScalePercent,
+            movieSettings.subBottomPercent,
+            movieSettings.subBgOpacityPercent,
+        )
         host.onActiveStateChanged(movieSettings.isActive)
         applyConfiguredOriginalVolume()
 
@@ -433,6 +445,22 @@ class HsAiNarrationController(
         }
     }
 
+    fun previewSubtitleStyle(
+        neonText: Boolean,
+        maskHardsubBox: Boolean,
+        subFontScalePercent: Int,
+        subBottomPercent: Int,
+        subBgOpacityPercent: Int,
+    ) {
+        overlayView?.applyStyle(
+            neonText,
+            maskHardsubBox,
+            subFontScalePercent,
+            subBottomPercent,
+            subBgOpacityPercent,
+        )
+    }
+
     fun updateSettings(
         newSettings: HsAiMovieSettings,
         restartSession: Boolean = false,
@@ -441,14 +469,29 @@ class HsAiNarrationController(
     ) {
         val prev = movieSettings
         val safeSpeedPct = HsAiDubPreferences.sanitizeVoiceSpeedPercent(newSettings.voiceSpeedPercent)
+        val safeFsc = HsAiDubPreferences.sanitizeSubFontScalePercent(newSettings.subFontScalePercent)
+        val safeBot = HsAiDubPreferences.sanitizeSubBottomPercent(newSettings.subBottomPercent)
+        val safeOp = HsAiDubPreferences.sanitizeSubBgOpacityPercent(newSettings.subBgOpacityPercent)
         val stampedSettings = if (skipCloudPush) {
-            newSettings.copy(voiceSpeedPercent = safeSpeedPct)
+            newSettings.copy(
+                voiceSpeedPercent = safeSpeedPct,
+                subFontScalePercent = safeFsc,
+                subBottomPercent = safeBot,
+                subBgOpacityPercent = safeOp,
+            )
         } else {
-            newSettings.copy(voiceSpeedPercent = safeSpeedPct, updatedAtMs = System.currentTimeMillis())
+            newSettings.copy(
+                voiceSpeedPercent = safeSpeedPct,
+                subFontScalePercent = safeFsc,
+                subBottomPercent = safeBot,
+                subBgOpacityPercent = safeOp,
+                updatedAtMs = System.currentTimeMillis(),
+            )
         }
         movieSettings = stampedSettings
         if (!skipCloudPush) {
             HsAiDubPreferences.setDefaultVoiceSpeedPercent(appContext, stampedSettings.voiceSpeedPercent)
+            HsAiDubPreferences.setDefaultSubStyle(appContext, stampedSettings.subFontScalePercent, stampedSettings.subBottomPercent, stampedSettings.subBgOpacityPercent)
         }
         if (currentMediaId.isNotBlank()) {
             if (skipCloudPush) {
@@ -460,7 +503,13 @@ class HsAiNarrationController(
         if (prev.voiceSpeedPercent != stampedSettings.voiceSpeedPercent) {
             previewVoiceSpeed(stampedSettings.voiceSpeedPercent)
         }
-        overlayView?.applyStyle(stampedSettings.neonText, stampedSettings.maskHardsubBox)
+        overlayView?.applyStyle(
+            stampedSettings.neonText,
+            stampedSettings.maskHardsubBox,
+            stampedSettings.subFontScalePercent,
+            stampedSettings.subBottomPercent,
+            stampedSettings.subBgOpacityPercent,
+        )
         host.onActiveStateChanged(stampedSettings.isActive)
 
         if (!stampedSettings.isActive) {
@@ -1553,8 +1602,7 @@ class HsAiNarrationController(
     private fun isCueVoiceCompatible(cueVoiceId: String, expectedVoice: String): Boolean {
         if (cueVoiceId.isBlank() || cueVoiceId == expectedVoice) return true
         if (expectedVoice.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) {
-            val pair = effectiveMultiVoicePair()
-            return cueVoiceId == pair.first || cueVoiceId == pair.second
+            return true
         }
         val choices = hubConfig?.voices
         if (choices.isNullOrEmpty()) return true
@@ -2805,7 +2853,13 @@ class HsAiNarrationController(
         autoRecoveredPoisonedCache = false
         forceBottomOcrRecovery = false
         movieSettings = loadedSettings
-        overlayView?.applyStyle(movieSettings.neonText, movieSettings.maskHardsubBox)
+        overlayView?.applyStyle(
+            movieSettings.neonText,
+            movieSettings.maskHardsubBox,
+            movieSettings.subFontScalePercent,
+            movieSettings.subBottomPercent,
+            movieSettings.subBgOpacityPercent,
+        )
         host.onActiveStateChanged(movieSettings.isActive)
         applyConfiguredOriginalVolume()
 

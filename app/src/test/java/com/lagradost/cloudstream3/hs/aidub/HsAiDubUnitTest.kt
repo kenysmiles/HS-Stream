@@ -1444,6 +1444,46 @@ class HsAiDubUnitTest {
         )
     }
 
+    @Test
+    fun subtitleStyleSettings_sanitizeAndRoundTripLocalAndCloud() {
+        assertEquals(100, HsAiDubPreferences.sanitizeSubFontScalePercent(0))
+        assertEquals(75, HsAiDubPreferences.sanitizeSubFontScalePercent(50))
+        assertEquals(160, HsAiDubPreferences.sanitizeSubFontScalePercent(220))
+        assertEquals(125, HsAiDubPreferences.sanitizeSubFontScalePercent(124))
+
+        assertEquals(2, HsAiDubPreferences.sanitizeSubBottomPercent(-5))
+        assertEquals(24, HsAiDubPreferences.sanitizeSubBottomPercent(99))
+        assertEquals(14, HsAiDubPreferences.sanitizeSubBottomPercent(14))
+
+        assertEquals(88, HsAiDubPreferences.sanitizeSubBgOpacityPercent(0))
+        assertEquals(30, HsAiDubPreferences.sanitizeSubBgOpacityPercent(10))
+        assertEquals(100, HsAiDubPreferences.sanitizeSubBgOpacityPercent(150))
+        assertEquals(64, HsAiDubPreferences.sanitizeSubBgOpacityPercent(64))
+
+        val original = HsAiMovieSettings(
+            dubEnabled = true,
+            subVisible = true,
+            subFontScalePercent = 135,
+            subBottomPercent = 16,
+            subBgOpacityPercent = 70,
+            updatedAtMs = 1_750_000_000_000L,
+        )
+        val localEncoded = HsAiDubPreferences.encodeMovieSettings(original)
+        val localDecoded = HsAiDubPreferences.decodeMovieSettings(localEncoded)
+        assertEquals(135, localDecoded.subFontScalePercent)
+        assertEquals(16, localDecoded.subBottomPercent)
+        assertEquals(70, localDecoded.subBgOpacityPercent)
+
+        val cloudEncoded = HsAiDubSettingsRepository.encodeCloudPayload(original)
+        assertTrue(cloudEncoded.contains("\"fsc\":135"))
+        assertTrue(cloudEncoded.contains("\"sbot\":16"))
+        assertTrue(cloudEncoded.contains("\"sbgo\":70"))
+        val cloudDecoded = HsAiDubSettingsRepository.decodeCloudPayload(cloudEncoded)
+        assertEquals(135, cloudDecoded?.subFontScalePercent)
+        assertEquals(16, cloudDecoded?.subBottomPercent)
+        assertEquals(70, cloudDecoded?.subBgOpacityPercent)
+    }
+
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

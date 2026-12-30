@@ -10,17 +10,37 @@ object HsAiDubPreferences {
     private const val KEY_SERVER_URL = "global_server_url"
     private const val KEY_DEFAULT_VOICE = "global_default_voice"
     private const val KEY_DEFAULT_VOICE_SPEED = "global_default_voice_speed"
+    private const val KEY_DEFAULT_SUB_FONT_SCALE = "global_default_sub_font_scale"
+    private const val KEY_DEFAULT_SUB_BOTTOM = "global_default_sub_bottom"
+    private const val KEY_DEFAULT_SUB_BG_OPACITY = "global_default_sub_bg_opacity"
     private const val KEY_MOVIE_PREFIX = "movie_"
     private const val AUDIO_CACHE_DIR = "hs_ai_dub_audio"
 
     const val DEFAULT_SERVER_URL = "https://kenysmiles-hstranslator-narration.hf.space"
     const val DEFAULT_VOICE_ID = "vieneu_thucdoan"
     const val DEFAULT_VOICE_SPEED_PERCENT = 100
+    const val DEFAULT_SUB_FONT_SCALE_PERCENT = 100
+    const val DEFAULT_SUB_BOTTOM_PERCENT = 9
+    const val DEFAULT_SUB_BG_OPACITY_PERCENT = 88
 
     fun sanitizeVoiceSpeedPercent(raw: Int): Int {
         if (raw <= 0) return DEFAULT_VOICE_SPEED_PERCENT
         val clamped = raw.coerceIn(80, 200)
         return (((clamped + 2) / 5) * 5).coerceIn(80, 200)
+    }
+
+    fun sanitizeSubFontScalePercent(raw: Int): Int {
+        if (raw <= 0) return DEFAULT_SUB_FONT_SCALE_PERCENT
+        val clamped = raw.coerceIn(75, 160)
+        return (((clamped + 2) / 5) * 5).coerceIn(75, 160)
+    }
+
+    fun sanitizeSubBottomPercent(raw: Int): Int =
+        raw.coerceIn(2, 24)
+
+    fun sanitizeSubBgOpacityPercent(raw: Int): Int {
+        if (raw <= 0) return DEFAULT_SUB_BG_OPACITY_PERCENT
+        return raw.coerceIn(30, 100)
     }
 
     fun formatVoiceSpeedLabel(speedPercent: Int): String {
@@ -71,6 +91,23 @@ object HsAiDubPreferences {
         prefs(context).edit().putInt(KEY_DEFAULT_VOICE_SPEED, sanitizeVoiceSpeedPercent(speedPercent)).apply()
     }
 
+    fun getDefaultSubFontScalePercent(context: Context): Int =
+        sanitizeSubFontScalePercent(prefs(context).getInt(KEY_DEFAULT_SUB_FONT_SCALE, DEFAULT_SUB_FONT_SCALE_PERCENT))
+
+    fun getDefaultSubBottomPercent(context: Context): Int =
+        sanitizeSubBottomPercent(prefs(context).getInt(KEY_DEFAULT_SUB_BOTTOM, DEFAULT_SUB_BOTTOM_PERCENT))
+
+    fun getDefaultSubBgOpacityPercent(context: Context): Int =
+        sanitizeSubBgOpacityPercent(prefs(context).getInt(KEY_DEFAULT_SUB_BG_OPACITY, DEFAULT_SUB_BG_OPACITY_PERCENT))
+
+    fun setDefaultSubStyle(context: Context, fontScalePercent: Int, bottomPercent: Int, bgOpacityPercent: Int) {
+        prefs(context).edit()
+            .putInt(KEY_DEFAULT_SUB_FONT_SCALE, sanitizeSubFontScalePercent(fontScalePercent))
+            .putInt(KEY_DEFAULT_SUB_BOTTOM, sanitizeSubBottomPercent(bottomPercent))
+            .putInt(KEY_DEFAULT_SUB_BG_OPACITY, sanitizeSubBgOpacityPercent(bgOpacityPercent))
+            .apply()
+    }
+
     fun effectiveVoiceId(context: Context, movieSettings: HsAiMovieSettings): String {
         val clean = movieSettings.voiceId.trim()
         if (clean.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) {
@@ -85,13 +122,28 @@ object HsAiDubPreferences {
     fun loadForMovie(context: Context, mediaId: String?, ownerScope: String? = null): HsAiMovieSettings {
         val cleanId = mediaId?.trim().orEmpty()
         val defSpd = getDefaultVoiceSpeedPercent(context)
-        if (cleanId.isEmpty()) return HsAiMovieSettings(voiceSpeedPercent = defSpd)
+        val defFsc = getDefaultSubFontScalePercent(context)
+        val defBot = getDefaultSubBottomPercent(context)
+        val defOp = getDefaultSubBgOpacityPercent(context)
+        if (cleanId.isEmpty()) {
+            return HsAiMovieSettings(
+                voiceSpeedPercent = defSpd,
+                subFontScalePercent = defFsc,
+                subBottomPercent = defBot,
+                subBgOpacityPercent = defOp,
+            )
+        }
         val p = prefs(context)
         val scopedKey = scopedMovieKey(cleanId, ownerScope)
         val raw = (if (scopedKey != null) p.getString(scopedKey, null) else null)
             ?: p.getString(KEY_MOVIE_PREFIX + cleanId, null)
-            ?: return HsAiMovieSettings(voiceSpeedPercent = defSpd)
-        return decodeMovieSettings(raw, defSpd)
+            ?: return HsAiMovieSettings(
+                voiceSpeedPercent = defSpd,
+                subFontScalePercent = defFsc,
+                subBottomPercent = defBot,
+                subBgOpacityPercent = defOp,
+            )
+        return decodeMovieSettings(raw, defSpd, defFsc, defBot, defOp)
     }
 
     fun hasScopedMovieSettings(context: Context, mediaId: String?, ownerScope: String?): Boolean {
@@ -123,6 +175,9 @@ object HsAiDubPreferences {
             .put("voiceSpeedPercent", sanitizeVoiceSpeedPercent(settings.voiceSpeedPercent))
             .put("neonText", settings.neonText)
             .put("maskHardsubBox", settings.maskHardsubBox)
+            .put("subFontScalePercent", sanitizeSubFontScalePercent(settings.subFontScalePercent))
+            .put("subBottomPercent", sanitizeSubBottomPercent(settings.subBottomPercent))
+            .put("subBgOpacityPercent", sanitizeSubBgOpacityPercent(settings.subBgOpacityPercent))
             .put("voiceId", settings.voiceId.trim())
             .put("multiMaleVoice", settings.multiMaleVoice.trim())
             .put("multiFemaleVoice", settings.multiFemaleVoice.trim())
@@ -139,10 +194,28 @@ object HsAiDubPreferences {
     internal fun decodeMovieSettings(
         raw: String?,
         defaultSpeedPercent: Int = DEFAULT_VOICE_SPEED_PERCENT,
+        defaultSubFontScalePercent: Int = DEFAULT_SUB_FONT_SCALE_PERCENT,
+        defaultSubBottomPercent: Int = DEFAULT_SUB_BOTTOM_PERCENT,
+        defaultSubBgOpacityPercent: Int = DEFAULT_SUB_BG_OPACITY_PERCENT,
     ): HsAiMovieSettings {
         val safeDefSpd = sanitizeVoiceSpeedPercent(defaultSpeedPercent)
-        if (raw.isNullOrBlank()) return HsAiMovieSettings(voiceSpeedPercent = safeDefSpd)
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return HsAiMovieSettings(voiceSpeedPercent = safeDefSpd)
+        val safeDefFsc = sanitizeSubFontScalePercent(defaultSubFontScalePercent)
+        val safeDefBot = sanitizeSubBottomPercent(defaultSubBottomPercent)
+        val safeDefOp = sanitizeSubBgOpacityPercent(defaultSubBgOpacityPercent)
+        if (raw.isNullOrBlank()) {
+            return HsAiMovieSettings(
+                voiceSpeedPercent = safeDefSpd,
+                subFontScalePercent = safeDefFsc,
+                subBottomPercent = safeDefBot,
+                subBgOpacityPercent = safeDefOp,
+            )
+        }
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return HsAiMovieSettings(
+            voiceSpeedPercent = safeDefSpd,
+            subFontScalePercent = safeDefFsc,
+            subBottomPercent = safeDefBot,
+            subBgOpacityPercent = safeDefOp,
+        )
         val duckEnabled = when {
             json.has("duckingEnabled") -> json.optBoolean("duckingEnabled", true)
             json.has("keepBgmSfx") -> json.optBoolean("keepBgmSfx", true)
@@ -163,6 +236,21 @@ object HsAiDubPreferences {
             voiceSpeedPercent = speedPct,
             neonText = json.optBoolean("neonText", true),
             maskHardsubBox = json.optBoolean("maskHardsubBox", true),
+            subFontScalePercent = if (json.has("subFontScalePercent")) {
+                sanitizeSubFontScalePercent(json.optInt("subFontScalePercent", safeDefFsc))
+            } else {
+                safeDefFsc
+            },
+            subBottomPercent = if (json.has("subBottomPercent")) {
+                sanitizeSubBottomPercent(json.optInt("subBottomPercent", safeDefBot))
+            } else {
+                safeDefBot
+            },
+            subBgOpacityPercent = if (json.has("subBgOpacityPercent")) {
+                sanitizeSubBgOpacityPercent(json.optInt("subBgOpacityPercent", safeDefOp))
+            } else {
+                safeDefOp
+            },
             voiceId = safeVoice,
             multiMaleVoice = json.optString("multiMaleVoice", "").trim(),
             multiFemaleVoice = json.optString("multiFemaleVoice", "").trim(),

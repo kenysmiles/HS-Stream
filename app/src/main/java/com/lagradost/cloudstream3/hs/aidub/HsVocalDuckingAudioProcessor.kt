@@ -84,9 +84,9 @@ class HsVocalDuckingAudioProcessor : BaseAudioProcessor() {
 
     private fun recomputeFilterAndEnvelopeCoeffs(sr: Int) {
         val safeSr = sr.coerceAtLeast(8000)
-        // Smooth 40ms attack / 150ms release envelope steps per sample
+        // Smooth 40ms attack / 380ms release envelope steps per sample
         attackStep = 1f / max(1f, safeSr * 0.040f)
-        releaseStep = 1f / max(1f, safeSr * 0.150f)
+        releaseStep = 1f / max(1f, safeSr * 0.380f)
 
         // Constant-0dB-peak Biquad Band-Pass centered at 1050 Hz, Q = 0.65 (~300..3600 Hz)
         val centerHz = 1050.0.coerceAtMost(safeSr * 0.40)

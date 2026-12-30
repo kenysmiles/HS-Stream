@@ -2771,7 +2771,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                 override fun setOriginalVideoVolume(
                     duckActive: Boolean,
                     originalVolumeFraction: Float,
-                    speechActive: Boolean,
                 ) {
                     if (hsEmbedController?.isActive == true) {
                         hsEmbedController?.setAiOriginalVolume(duckActive, originalVolumeFraction)
@@ -2779,7 +2778,6 @@ class GeneratorPlayer : FullScreenPlayer() {
                         (player as? CS3IPlayer)?.setAiOriginalVolume(
                             duckActive,
                             originalVolumeFraction,
-                            speechActive,
                         )
                     }
                 }

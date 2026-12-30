@@ -1444,22 +1444,6 @@ class HsAiDubUnitTest {
         )
     }
 
-    @Test
-    fun studioSidechainDucking_andSmoothSpeedCurveWorkAcrossDevices() {
-        val (speechZero, idleZero) = HsAiNarrationController.computeSidechainDuckGains(0f)
-        assertEquals(0f, speechZero, 0.001f)
-        assertEquals(0f, idleZero, 0.001f)
-
-        val (speechFull, idleFull) = HsAiNarrationController.computeSidechainDuckGains(1f)
-        assertEquals(1f, speechFull, 0.001f)
-        assertEquals(1f, idleFull, 0.001f)
-
-        val (speechDefault, idleDefault) = HsAiNarrationController.computeSidechainDuckGains(0.60f)
-        assertEquals(0.301f, speechDefault, 0.01f)
-        assertEquals(0.86f, idleDefault, 0.01f)
-        assertTrue(speechDefault < idleDefault)
-    }
-
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

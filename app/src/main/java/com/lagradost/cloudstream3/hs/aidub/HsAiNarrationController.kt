@@ -35,7 +35,6 @@ import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.pow
 
 class HsAiNarrationController(
     context: Context,
@@ -65,7 +64,7 @@ class HsAiNarrationController(
         fun isPlaying(): Boolean
         fun playbackSpeed(): Float
         fun setPausedForBuffering(paused: Boolean)
-        fun setOriginalVideoVolume(duckActive: Boolean, originalVolumeFraction: Float, speechActive: Boolean = false)
+        fun setOriginalVideoVolume(duckActive: Boolean, originalVolumeFraction: Float)
         fun currentStreamUrl(): String
         fun currentPreloadedHlsPlaylistText(): String = ""
         fun currentStreamHeaders(): Map<String, String>
@@ -88,9 +87,7 @@ class HsAiNarrationController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val dubAudioPlayer = HsDubAudioPlayer(appContext) { speaking ->
-        if (!speaking) {
-            lastSpeechEndedRealtimeMs = SystemClock.elapsedRealtime()
-        }
+        // Uniform volume is applied immediately while dubbing is active rather than pumping per cue.
         applyConfiguredOriginalVolume()
         if (!speaking && movieSettings.dubEnabled && host.isPlaying()) {
             mainHandler.post { onPlaybackTick() }
@@ -204,10 +201,6 @@ class HsAiNarrationController(
     private var autoRecoveredPoisonedCache = false
     private var forceBottomOcrRecovery = false
     private var lastCueSpokenKey: String? = null
-    private var lastSpeechEndedRealtimeMs: Long = 0L
-    private var currentSidechainVol: Float = 1.0f
-    private var lastSentSidechainVol: Float = -1f
-    private var lastSentSpeechActive: Boolean = false
     private var lastAppliedCueSpeed: Float = 0f
     private var lastSpokenAudioUrl: String? = null
     private var lastSpokenNormText: String = ""
@@ -416,13 +409,10 @@ class HsAiNarrationController(
 
     fun previewOriginalVolume(duckingEnabled: Boolean, volumePercent: Int) {
         val clamped = (volumePercent.coerceIn(0, 100)) / 100f
-        currentSidechainVol = if (movieSettings.dubEnabled && duckingEnabled) clamped else 1.0f
-        lastSentSidechainVol = currentSidechainVol
-        lastSentSpeechActive = false
         if (movieSettings.dubEnabled && duckingEnabled) {
-            host.setOriginalVideoVolume(true, clamped, false)
+            host.setOriginalVideoVolume(true, clamped)
         } else {
-            host.setOriginalVideoVolume(false, 1.0f, false)
+            host.setOriginalVideoVolume(false, 1.0f)
         }
     }
 
@@ -432,63 +422,14 @@ class HsAiNarrationController(
         dubAudioPlayer.updatePlaybackSpeed(mult * hostSpd)
     }
 
-    private fun isSidechainSpeechWindowActive(effectiveSec: Double, nowRealtimeMs: Long): Boolean {
-        if (dubAudioPlayer.isSpeaking()) return true
-        val sinceEnd = nowRealtimeMs - lastSpeechEndedRealtimeMs
-        if (lastSpeechEndedRealtimeMs > 0L && sinceEnd in 0L..550L) return true
-        if (!host.isPlaying() || cues.isEmpty()) return false
-        val lookaheadSec = if (lastSpeechEndedRealtimeMs > 0L && sinceEnd in 0L..1250L) 1.15 else 0.24
-        for (c in cues) {
-            if (c.silentCue || !c.audioReady || c.audioUrl.isNullOrBlank()) continue
-            if (playedCueKeys.contains(cueIdentityKey(c))) continue
-            if (c.startSec < effectiveSec - 0.08) continue
-            if (c.startSec > effectiveSec + lookaheadSec) break
-            if (getValidCachedAudioFile(audioCacheKey(c)) != null) return true
-        }
-        return false
-    }
-
-    private fun applyConfiguredOriginalVolume(
-        effectiveSec: Double = currentCuePositionSec() - (movieSettings.syncDelayMs / 1000.0),
-        snapImmediate: Boolean = false,
-    ) {
+    private fun applyConfiguredOriginalVolume() {
         val s = movieSettings
         val shouldApply = s.dubEnabled && s.duckingEnabled
-        if (!shouldApply) {
-            currentSidechainVol = 1.0f
-            if (lastSentSidechainVol != 1.0f || lastSentSpeechActive) {
-                lastSentSidechainVol = 1.0f
-                lastSentSpeechActive = false
-                mainHandler.post {
-                    host.setOriginalVideoVolume(duckActive = false, originalVolumeFraction = 1.0f, speechActive = false)
-                }
-            }
-            return
-        }
-        val (speechGain, idleGain) = computeSidechainDuckGains(s.originalVolumeFraction)
-        val speechActive = isSidechainSpeechWindowActive(effectiveSec, SystemClock.elapsedRealtime())
-        val targetVol = if (speechActive) speechGain else idleGain
-        currentSidechainVol = if (snapImmediate || s.originalVolumeFraction <= 0.005f || lastSentSidechainVol < 0f) {
-            targetVol
-        } else {
-            val delta = targetVol - currentSidechainVol
-            if (delta < 0f) {
-                maxOf(targetVol, currentSidechainVol - 0.24f)
-            } else {
-                minOf(targetVol, currentSidechainVol + 0.075f)
-            }
-        }
-        if (kotlin.math.abs(currentSidechainVol - lastSentSidechainVol) >= 0.012f || speechActive != lastSentSpeechActive) {
-            val volToSend = currentSidechainVol
-            lastSentSidechainVol = volToSend
-            lastSentSpeechActive = speechActive
-            mainHandler.post {
-                host.setOriginalVideoVolume(
-                    duckActive = true,
-                    originalVolumeFraction = volToSend,
-                    speechActive = speechActive,
-                )
-            }
+        mainHandler.post {
+            host.setOriginalVideoVolume(
+                duckActive = shouldApply,
+                originalVolumeFraction = if (shouldApply) s.originalVolumeFraction else 1.0f,
+            )
         }
     }
 
@@ -1869,7 +1810,7 @@ class HsAiNarrationController(
             return
         }
 
-        applyConfiguredOriginalVolume(effectiveSec)
+        applyConfiguredOriginalVolume()
 
         if (dubAudioPlayer.isSpeaking()) return
 
@@ -2092,12 +2033,8 @@ class HsAiNarrationController(
         cancelPrefetchJobs()
         cancelHlsRelayJobs()
         dubAudioPlayer.stop(clearActiveCue = true)
-        currentSidechainVol = 1.0f
-        lastSentSidechainVol = 1.0f
-        lastSentSpeechActive = false
-        lastSpeechEndedRealtimeMs = 0L
         lastAppliedCueSpeed = 0f
-        host.setOriginalVideoVolume(false, 1.0f, false)
+        host.setOriginalVideoVolume(false, 1.0f)
         resumeHostIfPausedByBuffer()
 
         val active = session
@@ -3037,15 +2974,6 @@ class HsAiNarrationController(
             }
             ranges.clear()
             ranges.addAll(merged)
-        }
-
-        internal fun computeSidechainDuckGains(origFraction: Float): Pair<Float, Float> {
-            val orig = origFraction.coerceIn(0f, 1f)
-            if (orig <= 0.005f) return 0f to 0f
-            if (orig >= 0.995f) return 1f to 1f
-            val speechGain = orig.toDouble().pow(2.35).toFloat()
-            val idleGain = minOf(0.95f, orig + (1f - orig) * 0.65f)
-            return speechGain to idleGain
         }
 
         internal fun companionCueIdentityKey(cue: HsAiSubtitleCue): String =

@@ -262,31 +262,10 @@ class CS3IPlayer : IPlayer {
     fun setAiOriginalVolume(
         duckActive: Boolean,
         originalVolumeFraction: Float,
-        speechActive: Boolean = false,
     ) {
         val clamped = originalVolumeFraction.coerceIn(0f, 1f)
-        if (!duckActive) {
-            vocalDuckingProcessor.resetControlState()
-            exoPlayer?.volume = 1.0f
-            return
-        }
-        if (clamped <= 0.005f) {
-            vocalDuckingProcessor.resetControlState()
-            exoPlayer?.volume = 0f
-            return
-        }
-        if (vocalDuckingProcessor.isPcmDspActive()) {
-            val (speechGain, idleGain) = com.lagradost.cloudstream3.hs.aidub.HsAiNarrationController.computeSidechainDuckGains(clamped)
-            exoPlayer?.volume = idleGain
-            vocalDuckingProcessor.updateControl(
-                speechActive = speechActive,
-                keepBgmSfx = true,
-                duckedVocalGain = (speechGain / idleGain.coerceAtLeast(0.05f)).coerceIn(0f, 1f),
-            )
-        } else {
-            vocalDuckingProcessor.resetControlState()
-            exoPlayer?.volume = clamped
-        }
+        vocalDuckingProcessor.resetControlState()
+        exoPlayer?.volume = if (duckActive) clamped else 1.0f
     }
 
     fun resetAiVocalDucking() {

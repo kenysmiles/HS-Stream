@@ -9,11 +9,28 @@ object HsAiDubPreferences {
     private const val PREFS_NAME = "hs_ai_dub_settings"
     private const val KEY_SERVER_URL = "global_server_url"
     private const val KEY_DEFAULT_VOICE = "global_default_voice"
+    private const val KEY_DEFAULT_VOICE_SPEED = "global_default_voice_speed"
     private const val KEY_MOVIE_PREFIX = "movie_"
     private const val AUDIO_CACHE_DIR = "hs_ai_dub_audio"
 
     const val DEFAULT_SERVER_URL = "https://kenysmiles-hstranslator-narration.hf.space"
     const val DEFAULT_VOICE_ID = "vieneu_thucdoan"
+    const val DEFAULT_VOICE_SPEED_PERCENT = 100
+
+    fun sanitizeVoiceSpeedPercent(raw: Int): Int {
+        if (raw <= 0) return DEFAULT_VOICE_SPEED_PERCENT
+        val clamped = raw.coerceIn(80, 200)
+        return (((clamped + 2) / 5) * 5).coerceIn(80, 200)
+    }
+
+    fun formatVoiceSpeedLabel(speedPercent: Int): String {
+        val pct = sanitizeVoiceSpeedPercent(speedPercent)
+        return if (pct % 10 == 0) {
+            String.format(java.util.Locale.US, "%.1fx", pct / 100.0)
+        } else {
+            String.format(java.util.Locale.US, "%.2fx", pct / 100.0)
+        }
+    }
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -47,6 +64,13 @@ object HsAiDubPreferences {
         prefs(context).edit().putString(KEY_DEFAULT_VOICE, safe).apply()
     }
 
+    fun getDefaultVoiceSpeedPercent(context: Context): Int =
+        sanitizeVoiceSpeedPercent(prefs(context).getInt(KEY_DEFAULT_VOICE_SPEED, DEFAULT_VOICE_SPEED_PERCENT))
+
+    fun setDefaultVoiceSpeedPercent(context: Context, speedPercent: Int) {
+        prefs(context).edit().putInt(KEY_DEFAULT_VOICE_SPEED, sanitizeVoiceSpeedPercent(speedPercent)).apply()
+    }
+
     fun effectiveVoiceId(context: Context, movieSettings: HsAiMovieSettings): String {
         val clean = movieSettings.voiceId.trim()
         if (clean.equals(HsAiDefaultVoices.AUTO_MULTI_VOICE_ID, ignoreCase = true)) {
@@ -60,13 +84,14 @@ object HsAiDubPreferences {
 
     fun loadForMovie(context: Context, mediaId: String?, ownerScope: String? = null): HsAiMovieSettings {
         val cleanId = mediaId?.trim().orEmpty()
-        if (cleanId.isEmpty()) return HsAiMovieSettings()
+        val defSpd = getDefaultVoiceSpeedPercent(context)
+        if (cleanId.isEmpty()) return HsAiMovieSettings(voiceSpeedPercent = defSpd)
         val p = prefs(context)
         val scopedKey = scopedMovieKey(cleanId, ownerScope)
         val raw = (if (scopedKey != null) p.getString(scopedKey, null) else null)
             ?: p.getString(KEY_MOVIE_PREFIX + cleanId, null)
-            ?: return HsAiMovieSettings()
-        return decodeMovieSettings(raw)
+            ?: return HsAiMovieSettings(voiceSpeedPercent = defSpd)
+        return decodeMovieSettings(raw, defSpd)
     }
 
     fun hasScopedMovieSettings(context: Context, mediaId: String?, ownerScope: String?): Boolean {
@@ -95,6 +120,7 @@ object HsAiDubPreferences {
             .put("subVisible", settings.subVisible)
             .put("duckingEnabled", settings.duckingEnabled)
             .put("originalVolumePercent", settings.originalVolumePercent.coerceIn(0, 100))
+            .put("voiceSpeedPercent", sanitizeVoiceSpeedPercent(settings.voiceSpeedPercent))
             .put("neonText", settings.neonText)
             .put("maskHardsubBox", settings.maskHardsubBox)
             .put("voiceId", settings.voiceId.trim())
@@ -110,9 +136,13 @@ object HsAiDubPreferences {
             .put("updatedAtMs", settings.updatedAtMs.coerceAtLeast(0L))
             .toString()
 
-    internal fun decodeMovieSettings(raw: String?): HsAiMovieSettings {
-        if (raw.isNullOrBlank()) return HsAiMovieSettings()
-        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return HsAiMovieSettings()
+    internal fun decodeMovieSettings(
+        raw: String?,
+        defaultSpeedPercent: Int = DEFAULT_VOICE_SPEED_PERCENT,
+    ): HsAiMovieSettings {
+        val safeDefSpd = sanitizeVoiceSpeedPercent(defaultSpeedPercent)
+        if (raw.isNullOrBlank()) return HsAiMovieSettings(voiceSpeedPercent = safeDefSpd)
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return HsAiMovieSettings(voiceSpeedPercent = safeDefSpd)
         val duckEnabled = when {
             json.has("duckingEnabled") -> json.optBoolean("duckingEnabled", true)
             json.has("keepBgmSfx") -> json.optBoolean("keepBgmSfx", true)
@@ -120,11 +150,17 @@ object HsAiDubPreferences {
         }
         val rawVoice = json.optString("voiceId", "").trim()
         val safeVoice = if (rawVoice.equals("auto_multi", ignoreCase = true)) HsAiDefaultVoices.AUTO_MULTI_VOICE_ID else rawVoice
+        val speedPct = if (json.has("voiceSpeedPercent")) {
+            sanitizeVoiceSpeedPercent(json.optInt("voiceSpeedPercent", safeDefSpd))
+        } else {
+            safeDefSpd
+        }
         return HsAiMovieSettings(
             dubEnabled = json.optBoolean("dubEnabled", false),
             subVisible = json.optBoolean("subVisible", false),
             duckingEnabled = duckEnabled,
             originalVolumePercent = json.optInt("originalVolumePercent", 60).coerceIn(0, 100),
+            voiceSpeedPercent = speedPct,
             neonText = json.optBoolean("neonText", true),
             maskHardsubBox = json.optBoolean("maskHardsubBox", true),
             voiceId = safeVoice,

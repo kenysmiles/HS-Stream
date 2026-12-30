@@ -117,6 +117,7 @@ data class HsAiMovieSettings(
     val subVisible: Boolean = false,
     val duckingEnabled: Boolean = true,
     val originalVolumePercent: Int = 60,
+    val voiceSpeedPercent: Int = 100,
     val neonText: Boolean = true,
     val maskHardsubBox: Boolean = true,
     val voiceId: String = "",
@@ -136,6 +137,9 @@ data class HsAiMovieSettings(
 
     val originalVolumeFraction: Float
         get() = (originalVolumePercent.coerceIn(0, 100)) / 100f
+
+    val voiceSpeedMultiplier: Float
+        get() = (HsAiDubPreferences.sanitizeVoiceSpeedPercent(voiceSpeedPercent)) / 100f
 }
 
 data class HsAiSubtitleCue(

@@ -458,6 +458,73 @@ object HsAiDubDialog {
         volCard.addView(volHeader)
         volCard.addView(volSeek)
 
+        val speedCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(BG_CARD)
+                setStroke(dp(1), STROKE_CARD)
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+        }
+        val speedHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val speedLabel = TextView(context).apply {
+            text = "Tốc độ đọc giọng AI"
+            setTextColor(TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        lateinit var speedSeek: SeekBar
+        val speedText = TextView(context).apply {
+            text = HsAiDubPreferences.formatVoiceSpeedLabel(working.voiceSpeedPercent)
+            setTextColor(ACCENT_GOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(8), dp(2), dp(4), dp(2))
+            setOnClickListener {
+                working = working.copy(voiceSpeedPercent = 100)
+                speedSeek.progress = 4
+                text = HsAiDubPreferences.formatVoiceSpeedLabel(100)
+                controller.previewVoiceSpeed(100)
+            }
+        }
+        speedHeader.addView(speedLabel)
+        speedHeader.addView(speedText)
+        speedSeek = SeekBar(context).apply {
+            max = 24
+            keyProgressIncrement = 1
+            isFocusable = true
+            progress = ((HsAiDubPreferences.sanitizeVoiceSpeedPercent(working.voiceSpeedPercent) - 80) / 5).coerceIn(0, 24)
+            progressTintList = ColorStateList.valueOf(ACCENT_GOLD)
+            thumbTintList = ColorStateList.valueOf(ACCENT_GOLD)
+            progressBackgroundTintList = ColorStateList.valueOf(0x33FFFFFF)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) }
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val pct = (80 + progress * 5).coerceIn(80, 200)
+                    working = working.copy(voiceSpeedPercent = pct)
+                    speedText.text = HsAiDubPreferences.formatVoiceSpeedLabel(pct)
+                    if (fromUser) {
+                        controller.previewVoiceSpeed(pct)
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        speedCard.addView(speedHeader)
+        speedCard.addView(speedSeek)
+
         val (neonRow, _) = switchRow(
             title = "Chữ phụ đề sáng Neon nổi bật",
             subtitle = "Dễ đọc hơn trên cảnh phim sáng",
@@ -663,6 +730,7 @@ object HsAiDubDialog {
         content.addView(subRow)
         content.addView(duckingRow)
         content.addView(volCard)
+        content.addView(speedCard)
 
         content.addView(sectionHeader("HIỂN THỊ PHỤ ĐỀ"))
         content.addView(neonRow)
@@ -772,6 +840,7 @@ object HsAiDubDialog {
         dialog.setOnDismissListener {
             val saved = controller.movieSettings
             controller.previewOriginalVolume(saved.duckingEnabled, saved.originalVolumePercent)
+            controller.previewVoiceSpeed(saved.voiceSpeedPercent)
             onDismissed()
         }
         dialog.show()

@@ -48,6 +48,7 @@ object HsAiDubSettingsRepository {
             .put("sub", settings.subVisible)
             .put("duck", settings.duckingEnabled)
             .put("vol", settings.originalVolumePercent.coerceIn(0, 100))
+            .put("spd", HsAiDubPreferences.sanitizeVoiceSpeedPercent(settings.voiceSpeedPercent))
             .put("neon", settings.neonText)
             .put("mask", settings.maskHardsubBox)
             .put("voice", cleanVoice.take(80))
@@ -80,6 +81,11 @@ object HsAiDubSettingsRepository {
             subVisible = json.optBoolean("sub", false),
             duckingEnabled = json.optBoolean("duck", true),
             originalVolumePercent = json.optInt("vol", 60).coerceIn(0, 100),
+            voiceSpeedPercent = if (json.has("spd")) {
+                HsAiDubPreferences.sanitizeVoiceSpeedPercent(json.optInt("spd", 100))
+            } else {
+                100
+            },
             neonText = json.optBoolean("neon", true),
             maskHardsubBox = json.optBoolean("mask", true),
             voiceId = voice,

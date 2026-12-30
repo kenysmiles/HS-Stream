@@ -328,6 +328,7 @@ class HsAiNarrationController(
                 cloudSettings.ocrRegionMode != cur.ocrRegionMode ||
                 cloudSettings.duckingEnabled != cur.duckingEnabled ||
                 cloudSettings.originalVolumePercent != cur.originalVolumePercent ||
+                cloudSettings.voiceSpeedPercent != cur.voiceSpeedPercent ||
                 cloudSettings.neonText != cur.neonText ||
                 cloudSettings.maskHardsubBox != cur.maskHardsubBox ||
                 cloudSettings.syncDelayMs != cur.syncDelayMs
@@ -414,6 +415,12 @@ class HsAiNarrationController(
         }
     }
 
+    fun previewVoiceSpeed(speedPercent: Int) {
+        val mult = HsAiDubPreferences.sanitizeVoiceSpeedPercent(speedPercent) / 100f
+        val hostSpd = host.playbackSpeed().coerceIn(0.75f, 1.6f)
+        dubAudioPlayer.updatePlaybackSpeed(mult * hostSpd)
+    }
+
     private fun applyConfiguredOriginalVolume() {
         val s = movieSettings
         val shouldApply = s.dubEnabled && s.duckingEnabled
@@ -432,18 +439,25 @@ class HsAiNarrationController(
         skipCloudPush: Boolean = false,
     ) {
         val prev = movieSettings
+        val safeSpeedPct = HsAiDubPreferences.sanitizeVoiceSpeedPercent(newSettings.voiceSpeedPercent)
         val stampedSettings = if (skipCloudPush) {
-            newSettings
+            newSettings.copy(voiceSpeedPercent = safeSpeedPct)
         } else {
-            newSettings.copy(updatedAtMs = System.currentTimeMillis())
+            newSettings.copy(voiceSpeedPercent = safeSpeedPct, updatedAtMs = System.currentTimeMillis())
         }
         movieSettings = stampedSettings
+        if (!skipCloudPush) {
+            HsAiDubPreferences.setDefaultVoiceSpeedPercent(appContext, stampedSettings.voiceSpeedPercent)
+        }
         if (currentMediaId.isNotBlank()) {
             if (skipCloudPush) {
                 HsAiDubPreferences.saveForMovie(appContext, currentMediaId, stampedSettings)
             } else {
                 HsAiDubSettingsRepository.save(appContext, currentMediaId, stampedSettings)
             }
+        }
+        if (prev.voiceSpeedPercent != stampedSettings.voiceSpeedPercent) {
+            previewVoiceSpeed(stampedSettings.voiceSpeedPercent)
         }
         overlayView?.applyStyle(stampedSettings.neonText, stampedSettings.maskHardsubBox)
         host.onActiveStateChanged(stampedSettings.isActive)
@@ -1583,7 +1597,7 @@ class HsAiNarrationController(
         } else {
             0.0
         }
-        return computeCueTriggerStart(cues, cueIdx, cue, cachedDur)
+        return computeCueTriggerStart(cues, cueIdx, cue, cachedDur, movieSettings.voiceSpeedMultiplier)
     }
 
     fun onHostSeeked() {
@@ -1896,6 +1910,7 @@ class HsAiNarrationController(
                 backlogQueueSize = backlogQueueSize,
                 baseVideoSpeed = host.playbackSpeed(),
                 lowResourceDevice = lowResourceDevice,
+                userVoiceSpeed = settings.voiceSpeedMultiplier,
             )
             val started = dubAudioPlayer.playCue(
                 file = cachedFile,
@@ -2958,15 +2973,18 @@ class HsAiNarrationController(
             cueIdx: Int,
             cue: HsAiSubtitleCue,
             probedAudioDurSec: Double = 0.0,
+            userVoiceSpeed: Float = 1.0f,
         ): Double {
             val start = cue.startSec
             if (cue.silentCue) return start
-            val audioDur = when {
+            val safeUserSpeed = userVoiceSpeed.coerceIn(0.8f, 2.0f).toDouble()
+            val rawAudioDur = when {
                 cue.audioDurationSec > 0.05 -> cue.audioDurationSec
                 probedAudioDurSec > 0.05 -> probedAudioDurSec
                 else -> 0.0
             }
-            if (audioDur <= 0.1) return start
+            if (rawAudioDur <= 0.1) return start
+            val audioDur = rawAudioDur / safeUserSpeed
 
             val prev = if (cueIdx > 0) cues[cueIdx - 1] else null
             val prevEnd = prev?.let { maxOf(it.endSec, it.startSec) } ?: 0.0
@@ -2991,7 +3009,7 @@ class HsAiNarrationController(
                     val nextC = cues[k]
                     if (nextC.startSec - lastCue.endSec > 0.40) break
                     val nextDur = if (nextC.audioDurationSec > 0.05) {
-                        nextC.audioDurationSec
+                        nextC.audioDurationSec / safeUserSpeed
                     } else {
                         maxOf(0.5, nextC.endSec - nextC.startSec)
                     }
@@ -3019,7 +3037,9 @@ class HsAiNarrationController(
             backlogQueueSize: Int = 0,
             baseVideoSpeed: Float = 1.0f,
             lowResourceDevice: Boolean = false,
+            userVoiceSpeed: Float = 1.0f,
         ): Float {
+            val safeUserSpeed = userVoiceSpeed.coerceIn(0.8f, 2.0f).toDouble()
             val nextCue = if (cueIdx + 1 < cues.size) cues[cueIdx + 1] else null
             val slotEnd = nextCue?.let { maxOf(cue.endSec, it.startSec - MIN_TURN_GAP_SEC) }
                 ?: maxOf(cue.endSec + 0.65, cue.startSec + 1.0)
@@ -3037,7 +3057,7 @@ class HsAiNarrationController(
                 else -> maxOf(1.0, fallbackWords * 0.35)
             }
 
-            var chainRate = 1.0
+            var chainRate = 0.0
             if (cueIdx >= 0 && cueIdx < cues.size) {
                 var chainAudio = audioDuration
                 var lastC = cue
@@ -3076,18 +3096,18 @@ class HsAiNarrationController(
 
             val calmBacklogThreshold = if (lowResourceDevice) 0.95 else 0.8
             val relRate: Double = if (
-                audioDuration <= effectiveSlot + 0.12 &&
-                chainRate <= 1.04 &&
+                (audioDuration / safeUserSpeed) <= effectiveSlot + 0.12 &&
+                (chainRate / safeUserSpeed) <= 1.04 &&
                 backlogDelay < calmBacklogThreshold &&
                 backlogQueueSize < 2 &&
                 !hasRecFloor
             ) {
-                1.0
+                safeUserSpeed
             } else {
                 var cap: Double
                 var desired: Double
                 if (backlogDelay < calmBacklogThreshold && backlogQueueSize < 2) {
-                    if (hasTightNext && (audioDuration > effectiveSlot + 0.05 || chainRate > 1.04)) {
+                    if (hasTightNext && ((audioDuration / safeUserSpeed) > effectiveSlot + 0.05 || (chainRate / safeUserSpeed) > 1.04)) {
                         cap = 1.42
                         desired = maxOf(audioDuration / effectiveSlot, chainRate)
                     } else {
@@ -3108,13 +3128,17 @@ class HsAiNarrationController(
                     cap = maxOf(cap, minOf(1.58, recRate.toDouble()))
                     desired = maxOf(desired, recRate.toDouble())
                 }
-                if (lowResourceDevice) {
-                    cap = minOf(cap, 1.42)
+                cap = if (lowResourceDevice) {
+                    maxOf(safeUserSpeed, minOf(cap, 1.42))
+                } else {
+                    maxOf(cap, safeUserSpeed)
                 }
-                minOf(cap, maxOf(1.0, desired))
+                minOf(cap, maxOf(safeUserSpeed, desired))
             }
-            val maxSpeed = if (lowResourceDevice) 1.42f else 1.75f
-            return (relRate.toFloat() * baseVideoSpeed.coerceIn(0.75f, 1.6f)).coerceIn(0.8f, maxSpeed)
+            val clampedHost = baseVideoSpeed.coerceIn(0.75f, 1.6f)
+            val autoMax = if (lowResourceDevice) 1.42f else 1.75f
+            val maxSpeed = maxOf(autoMax, safeUserSpeed.toFloat() * clampedHost).coerceAtMost(2.25f)
+            return (relRate.toFloat() * clampedHost).coerceIn(0.75f, maxSpeed)
         }
 
         internal fun shouldTreatAsSeekJump(

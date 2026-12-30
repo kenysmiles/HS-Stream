@@ -213,7 +213,7 @@ class HsDubAudioPlayer(
             cue.audioDurationSec > 0.05 -> cue.audioDurationSec
             else -> getCachedAudioDurationSec(file)
         }
-        val finalSpeed = targetSpeed.coerceIn(0.8f, 1.75f)
+        val finalSpeed = targetSpeed.coerceIn(0.75f, 2.25f)
         val path = file.absolutePath
 
         val ok = runCatching {
@@ -296,6 +296,15 @@ class HsDubAudioPlayer(
     }
 
     fun isSpeaking(): Boolean = isSpeakingNow
+
+    fun updatePlaybackSpeed(targetSpeed: Float) {
+        val p = primaryPlayer ?: return
+        if (!isSpeakingNow) return
+        val finalSpeed = targetSpeed.coerceIn(0.75f, 2.25f)
+        runCatching {
+            p.playbackParameters = PlaybackParameters(finalSpeed, 1.0f)
+        }
+    }
 
     fun pause() {
         isPreparingActiveCue = false

@@ -1374,6 +1374,76 @@ class HsAiDubUnitTest {
         assertEquals("TikTok", tiktokVoice.providerBadge())
     }
 
+    @Test
+    fun voiceSpeedSlider_roundTripsLocalAndCloudAndScalesCalmAndProjectorPlayback() {
+        assertEquals(100, HsAiDubPreferences.sanitizeVoiceSpeedPercent(0))
+        assertEquals(80, HsAiDubPreferences.sanitizeVoiceSpeedPercent(50))
+        assertEquals(125, HsAiDubPreferences.sanitizeVoiceSpeedPercent(124))
+        assertEquals(200, HsAiDubPreferences.sanitizeVoiceSpeedPercent(260))
+
+        assertEquals("1.0x", HsAiDubPreferences.formatVoiceSpeedLabel(100))
+        assertEquals("1.15x", HsAiDubPreferences.formatVoiceSpeedLabel(115))
+        assertEquals("1.25x", HsAiDubPreferences.formatVoiceSpeedLabel(125))
+        assertEquals("2.0x", HsAiDubPreferences.formatVoiceSpeedLabel(200))
+
+        val settings = HsAiMovieSettings(
+            dubEnabled = true,
+            voiceSpeedPercent = 125,
+            updatedAtMs = 1_766_000_555_000L,
+        )
+        assertEquals(1.25f, settings.voiceSpeedMultiplier, 0.001f)
+
+        val decodedLocal = HsAiDubPreferences.decodeMovieSettings(HsAiDubPreferences.encodeMovieSettings(settings))
+        assertEquals(125, decodedLocal.voiceSpeedPercent)
+
+        val encodedCloud = HsAiDubSettingsRepository.encodeCloudPayload(settings)
+        assertTrue(encodedCloud.contains(""""spd":125"""))
+        val decodedCloud = HsAiDubSettingsRepository.decodeCloudPayload(encodedCloud)
+        assertEquals(125, decodedCloud?.voiceSpeedPercent)
+
+        val calmList = listOf(
+            HsAiSubtitleCue(1, 20.0, 23.0, "Hôm nay trời rất đẹp.", audioReady = true, audioUrl = "/c1.mp3", cueId = "s1", audioDurationSec = 2.0),
+            HsAiSubtitleCue(2, 27.0, 30.0, "Chúng ta đi dạo nhé.", audioReady = true, audioUrl = "/c2.mp3", cueId = "s2", audioDurationSec = 2.0),
+        )
+        assertEquals(
+            1.25f,
+            HsAiNarrationController.computeAdaptiveDubSpeed(
+                cues = calmList,
+                cueIdx = 0,
+                cue = calmList[0],
+                clipDurSec = 2.0,
+                currentVideoSec = 20.0,
+                userVoiceSpeed = 1.25f,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            0.85f,
+            HsAiNarrationController.computeAdaptiveDubSpeed(
+                cues = calmList,
+                cueIdx = 0,
+                cue = calmList[0],
+                clipDurSec = 2.0,
+                currentVideoSec = 20.0,
+                userVoiceSpeed = 0.85f,
+            ),
+            0.01f,
+        )
+        assertEquals(
+            1.55f,
+            HsAiNarrationController.computeAdaptiveDubSpeed(
+                cues = calmList,
+                cueIdx = 0,
+                cue = calmList[0],
+                clipDurSec = 2.0,
+                currentVideoSec = 20.0,
+                lowResourceDevice = true,
+                userVoiceSpeed = 1.55f,
+            ),
+            0.01f,
+        )
+    }
+
     private fun buildSyntheticTsPacket(ptsSec: Double): ByteArray {
         val pkt = ByteArray(188) { 0xFF.toByte() }
         pkt[0] = 0x47.toByte()

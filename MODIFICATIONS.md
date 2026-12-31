@@ -2,6 +2,11 @@
 
 HS Stream được fork từ CloudStream `v4.8.0` tại commit `3796406e636356f556c16e04e1da4e37d6a19038`.
 
+## Chưa phát hành (Chờ lệnh build APK)
+
+- **Đúc sẵn trọn tập 0 giây chờ (Pre-Dub) trực tiếp từ App/TV/Máy chiếu**: thêm nút **“Đúc sẵn trọn tập 0s trên Server”** ngay trong bảng cài đặt **Suri AI** (`HsAiDubDialog`), gửi trực tiếp playlist `#EXTM3U` đã giải mã của cả tập (hỗ trợ cả nguồn Embed như **NGUONC** `streamc.xyz`) lên hàng đợi Server Hugging Face (`POST /api/predub/from-client`).
+- **Tự động bơm ngầm cấp toàn ứng dụng (`HsAiPredubBackgroundBooster`)**: với đa số nguồn không khóa IP `.ts`, thoát hẳn App Server vẫn tự chạy tiếp đến 100%; nếu gặp CDN khóa cứng từng đoạn `.ts` theo IP thiết bị, App vẫn tiếp tục bơm ngầm phân đoạn lên Server ngay cả khi bấm Back thoát khỏi màn hình phát phim.
+
 ## 2.0.19
 
 - **Chế độ Thuyết minh AI Studio & giọng đọc mượt mà**: giữ âm lượng phim gốc ổn định (không còn tự hạ/nâng theo từng câu), giới hạn độ giật tốc độ giữa các câu thoại liên tiếp (`lastAppliedCueSpeed`), thanh kéo chỉnh tốc độ đọc giọng AI (`0.8x–2.0x`) giữ nguyên cao độ có đồng bộ tài khoản, và thêm nhãn/bộ lọc **VieNeu LoRA 48k**.

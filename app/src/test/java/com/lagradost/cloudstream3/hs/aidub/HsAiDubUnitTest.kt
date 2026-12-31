@@ -6,6 +6,8 @@ import com.lagradost.cloudstream3.hs.providers.KKPhimHlsSanitizer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -1526,6 +1528,40 @@ class HsAiDubUnitTest {
             sumSq += side * side
         }
         return sqrt(sumSq / count)
+    }
+
+    @Test
+    fun predubClientPayloadParsers_parseCreatedAndRelayPollCorrectly() {
+        val createdRaw = """{"ok":true,"job":{"id":"pd_abc123","status":"queued"},"relayToken":"tok_xyz789"}"""
+        val created = HsAiDubApiClient.parseClientPredubCreated(createdRaw)
+        assertNotNull(created)
+        assertEquals("pd_abc123", created!!.jobId)
+        assertEquals("queued", created.status)
+        assertEquals("tok_xyz789", created.relayToken)
+
+        assertNull(HsAiDubApiClient.parseClientPredubCreated("""{"ok":false,"error":"bad"}"""))
+        assertNull(HsAiDubApiClient.parseClientPredubCreated("""{"ok":true,"job":{"id":"pd_1"}}"""))
+
+        val pollRaw = """{
+            "ok":true,
+            "id":"pd_abc123",
+            "status":"running",
+            "percent":42,
+            "readyUntil":120.5,
+            "duration":300.0,
+            "hlsRelay":{
+                "mode":"segments",
+                "batches":[{"batchKey":"b_0","segIndices":[0,1],"urls":["https://cdn.example/0.ts","https://cdn.example/1.ts"],"startSec":0.0,"endSec":8.0}]
+            }
+        }"""
+        val poll = HsAiDubApiClient.parsePredubRelayPoll(pollRaw)
+        assertNotNull(poll)
+        assertEquals("running", poll!!.status)
+        assertEquals(42, poll.percent)
+        assertEquals(120.5, poll.readyUntil, 0.01)
+        assertEquals("segments", poll.hlsRelay?.mode)
+        assertEquals(1, poll.hlsRelay?.batches?.size)
+        assertEquals("b_0", poll.hlsRelay?.batches?.first()?.batchKey)
     }
 }
 

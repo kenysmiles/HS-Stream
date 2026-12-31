@@ -848,12 +848,59 @@ object HsAiDubDialog {
                 .show()
         }
 
+        val predubTitleView = TextView(context).apply {
+            text = "Đúc sẵn trọn tập 0s trên Server"
+            setTextColor(ACCENT_GOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            setTypeface(typeface, Typeface.BOLD)
+        }
+        val predubSubView = TextView(context).apply {
+            text = "Gửi luồng tập đang mở lên Server đúc ngầm 100% âm thanh (thoát phim vẫn chạy tiếp)"
+            setTextColor(TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, dp(2), 0, 0)
+        }
+        val predubCard = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeCardStateBg(
+                normalColor = 0x22F59E0B,
+                pressedColor = 0x38F59E0B,
+                focusedColor = 0x44F59E0B,
+                normalStroke = 0x77F59E0B,
+                focusedStroke = ACCENT_GOLD,
+                radiusDp = 12,
+            )
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            isFocusable = true
+            isClickable = true
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+            addView(predubTitleView)
+            addView(predubSubView)
+            setOnClickListener {
+                if (!isEnabled) return@setOnClickListener
+                isEnabled = false
+                alpha = 0.7f
+                predubSubView.text = "Đang gửi luồng tập này lên Server Hugging Face..."
+                controller.enqueueFullEpisodePredub(working) { ok, msg ->
+                    isEnabled = true
+                    alpha = 1f
+                    predubTitleView.text = if (ok) "Đã xếp hàng đúc sẵn 0s" else "Đúc sẵn trọn tập 0s trên Server"
+                    predubSubView.text = msg
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
         content.addView(sectionHeader("CHẾ ĐỘ PHÁT"))
         content.addView(dubRow)
         content.addView(subRow)
         content.addView(duckingRow)
         content.addView(volCard)
         content.addView(speedCard)
+        content.addView(predubCard)
 
         content.addView(sectionHeader("HIỂN THỊ PHỤ ĐỀ"))
         content.addView(neonRow)

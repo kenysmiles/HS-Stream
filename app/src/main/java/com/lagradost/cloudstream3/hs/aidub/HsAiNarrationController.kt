@@ -434,6 +434,131 @@ class HsAiNarrationController(
         dubAudioPlayer.updatePlaybackSpeed(mult * hostSpd)
     }
 
+    fun enqueueFullEpisodePredub(
+        workingSettings: HsAiMovieSettings,
+        onResult: (Boolean, String) -> Unit,
+    ) {
+        scope.launch {
+            try {
+                val serverUrl = HsAiDubPreferences.getServerUrl(appContext)
+                val identity = buildIdentityPayload()
+                val rawStreamUrl = host.currentStreamUrl().trim()
+                val referer = host.currentReferer()
+                val streamHeaders = host.currentStreamHeaders()
+                val subs = host.availableSubtitles()
+
+                var inlineCuesJson: JSONArray? = null
+                var hlsPlaylistUrl = ""
+                var hlsPlaylistText = ""
+                var resolvedVideoUrl = rawStreamUrl
+
+                val preloadedRaw = if (host.isWebViewMode()) host.currentPreloadedHlsPlaylistText().trim() else ""
+                val preloadedSanitized = if (preloadedRaw.isNotBlank()) {
+                    preparePreloadedWebViewPlaylist(preloadedRaw, rawStreamUrl.ifBlank { referer })
+                } else {
+                    ""
+                }
+
+                when (workingSettings.sourceMode) {
+                    HsAiSourceMode.FILE -> {
+                        if (workingSettings.customFileUri.isNotBlank()) {
+                            val parsed = HsAiSubtitleParser.loadFromUri(appContext, workingSettings.customFileUri)
+                            if (parsed.isNotEmpty()) {
+                                inlineCuesJson = HsAiSubtitleParser.toInlineCuesJson(parsed)
+                            }
+                        }
+                    }
+
+                    HsAiSourceMode.SUB -> {
+                        val target = pickTargetSubtitle(subs, workingSettings.selectedTrackUrl)
+                        if (target != null) {
+                            val parsed = resolveSubtitleCues(target)
+                            if (parsed.isNotEmpty()) {
+                                inlineCuesJson = HsAiSubtitleParser.toInlineCuesJson(parsed)
+                            }
+                        }
+                    }
+
+                    else -> {
+                        if (preloadedSanitized.isNotBlank()) {
+                            hlsPlaylistUrl = rawStreamUrl.ifBlank { referer }
+                            hlsPlaylistText = preloadedSanitized
+                            resolvedVideoUrl = hlsPlaylistUrl
+                        } else if (rawStreamUrl.isM3u8Url()) {
+                            val resolved = HsAiHlsRelayHelper.resolveSanitizedVariantPlaylist(
+                                m3u8Url = rawStreamUrl,
+                                referer = referer,
+                                headers = streamHeaders,
+                                webViewTextFetcher = if (host.isWebViewMode()) host::webViewFetchText else null,
+                            )
+                            if (resolved != null) {
+                                hlsPlaylistUrl = resolved.playlistUrl
+                                hlsPlaylistText = resolved.playlistText
+                                resolvedVideoUrl = resolved.playlistUrl
+                            }
+                        }
+                    }
+                }
+
+                if (hlsPlaylistText.isBlank() && resolvedVideoUrl.isBlank() && inlineCuesJson == null) {
+                    mainHandler.post {
+                        onResult(false, "Hãy đợi video phát 1–2 giây để bắt luồng rồi bấm lại nhé!")
+                    }
+                    return@launch
+                }
+
+                val effVoice = HsAiDubPreferences.effectiveVoiceId(appContext, workingSettings)
+                val pair = effectiveMultiVoicePair(workingSettings)
+                val payload = JSONObject()
+                    .put("bvid", identity.bvid)
+                    .put("cid", identity.cid)
+                    .put("page", identity.page)
+                    .put("platform", identity.platform)
+                    .put("title", identity.title)
+                    .put("epLabel", "Tập ${identity.page}")
+                    .put("pageUrl", referer.ifBlank { rawStreamUrl })
+                    .put("videoUrl", resolvedVideoUrl)
+                    .put("streamReferer", referer)
+                    .put("sourceMode", workingSettings.sourceMode.wireValue)
+                    .put("voiceId", effVoice)
+                    .put("multiMaleVoice", pair.first)
+                    .put("multiFemaleVoice", pair.second)
+                if (hlsPlaylistUrl.isNotBlank() && hlsPlaylistText.isNotBlank()) {
+                    payload.put("hlsPlaylistUrl", hlsPlaylistUrl)
+                    payload.put("hlsPlaylistText", hlsPlaylistText)
+                }
+                if (inlineCuesJson != null) {
+                    payload.put("inlineCues", inlineCuesJson)
+                }
+
+                val (created, errMsg) = HsAiDubApiClient.enqueueClientPredub(serverUrl, payload)
+                if (created != null) {
+                    HsAiPredubBackgroundBooster.startMonitoring(
+                        appContext = appContext,
+                        serverUrl = serverUrl,
+                        created = created,
+                        defaultHeaders = streamHeaders,
+                        defaultReferer = referer,
+                    )
+                    mainHandler.post {
+                        overlayView?.showStatus("Đã xếp hàng đúc sẵn trọn tập 0s trên Server!", 4500L)
+                        onResult(true, "Đã gửi lên Server đúc sẵn 0s! Thoát ra ngoài Server vẫn chạy tiếp.")
+                    }
+                } else {
+                    mainHandler.post {
+                        onResult(false, errMsg.ifBlank { "Không gửi được yêu cầu đúc sẵn lên Server." })
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                mainHandler.post {
+                    onResult(false, t.message ?: "Lỗi gửi yêu cầu đúc sẵn 0s")
+                }
+            }
+        }
+    }
+
     private fun applyConfiguredOriginalVolume() {
         val s = movieSettings
         val shouldApply = s.dubEnabled && s.duckingEnabled

@@ -25,6 +25,20 @@ import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
+data class HsAiClientPredubCreated(
+    val jobId: String,
+    val status: String,
+    val relayToken: String,
+)
+
+data class HsAiPredubRelayPoll(
+    val status: String,
+    val percent: Int,
+    val readyUntil: Double,
+    val duration: Double,
+    val hlsRelay: HsAiHlsRelayInstruction?,
+)
+
 object HsAiDubApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val binaryMediaType = "application/octet-stream".toMediaType()
@@ -518,15 +532,111 @@ object HsAiDubApiClient {
         }
     }
 
+    suspend fun enqueueClientPredub(
+        serverUrl: String,
+        payload: JSONObject,
+    ): Pair<HsAiClientPredubCreated?, String> = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val (code, text) = executeTextWithStatus(
+            "POST",
+            "$base/api/predub/from-client",
+            bodyJson = payload.toString(),
+        ) ?: return@withContext (null to "Không kết nối được Server Hugging Face")
+        if (code !in 200..299 || text.isNullOrBlank()) {
+            val errMsg = runCatching { JSONObject(text.orEmpty()).optString("error") }.getOrDefault("")
+            return@withContext (null to errMsg.ifBlank { "Server phản hồi HTTP $code" })
+        }
+        val created = parseClientPredubCreated(text)
+        if (created == null) {
+            (null to "Phản hồi Pre-Dub không hợp lệ")
+        } else {
+            (created to "")
+        }
+    }
+
+    suspend fun getPredubRelayState(
+        serverUrl: String,
+        jobId: String,
+        relayToken: String,
+    ): HsAiPredubRelayPoll? = withContext(Dispatchers.IO) {
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val (code, text) = executeTextWithStatus(
+            "GET",
+            "$base/api/predub/jobs/${jobId.urlEncode()}/relay",
+            extraHeaders = mapOf("X-Predub-Token" to relayToken),
+        ) ?: return@withContext null
+        if (code !in 200..299 || text.isNullOrBlank()) return@withContext null
+        parsePredubRelayPoll(text)
+    }
+
+    suspend fun uploadPredubHlsBatchFile(
+        serverUrl: String,
+        jobId: String,
+        relayToken: String,
+        batchKey: String,
+        file: File,
+        segPtsHeader: String = "",
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!file.isFile || file.length() <= 0L) return@withContext false
+        val base = HsAiDubPreferences.normalizeServerUrl(serverUrl)
+        val url = "$base/api/predub/jobs/${jobId.urlEncode()}/hls-relay?batchKey=${batchKey.urlEncode()}"
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("X-Predub-Token", relayToken)
+            .post(file.asRequestBody(binaryMediaType))
+        if (segPtsHeader.isNotBlank()) {
+            builder.header("X-Suri-Seg-Pts", segPtsHeader)
+        }
+        try {
+            executeCancellableCall(relayUploadClient.newCall(builder.build())) { resp ->
+                resp.isSuccessful
+            } ?: false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    internal fun parseClientPredubCreated(rawJson: String): HsAiClientPredubCreated? {
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        if (!json.optBoolean("ok", false)) return null
+        val jobObj = json.optJSONObject("job") ?: return null
+        val jobId = jobObj.optString("id").trim()
+        val relayToken = json.optString("relayToken").trim()
+        if (jobId.isEmpty() || relayToken.isEmpty()) return null
+        return HsAiClientPredubCreated(
+            jobId = jobId,
+            status = jobObj.optString("status", "queued"),
+            relayToken = relayToken,
+        )
+    }
+
+    internal fun parsePredubRelayPoll(rawJson: String): HsAiPredubRelayPoll? {
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        return HsAiPredubRelayPoll(
+            status = json.optString("status", "queued"),
+            percent = json.optInt("percent", 0).coerceIn(0, 100),
+            readyUntil = json.optDouble("readyUntil", 0.0),
+            duration = json.optDouble("duration", 0.0),
+            hlsRelay = parseHlsRelay(json.optJSONObject("hlsRelay")),
+        )
+    }
+
     private suspend fun executeTextWithStatus(
         method: String,
         url: String,
         sessionToken: String = "",
         bodyJson: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): Pair<Int, String?>? {
         val builder = Request.Builder().url(url).header("User-Agent", USER_AGENT)
         if (sessionToken.isNotBlank()) {
             builder.header("X-Session-Token", sessionToken)
+        }
+        extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) builder.header(k, v)
         }
         if (method == "POST") {
             builder.post((bodyJson ?: "{}").toRequestBody(jsonMediaType))
